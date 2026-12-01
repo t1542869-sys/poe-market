@@ -7,71 +7,55 @@ on:
     branches: [main]
     paths:
       - collector.py
+      - cloud_publish.py
+      - test_cloud_publish.py
       - test_collector.py
       - local/**
-      - .github/workflows/market.yml
-  push:
-    branches: [main]
-    paths:
-      - collector.py
-      - test_collector.py
-      - local/**
+      - market_tools/**
+      - analysis/**
+      - stage_public.py
+      - test_stage_public.py
+      - public_contract.py
       - .github/workflows/market.yml
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('market-test-pr-{0}', github.event.pull_request.number) || 'market-collector' }}
-  cancel-in-progress: false
-
 jobs:
   test:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test collector
-        run: python3 -m unittest test_collector
-      - name: Test local dashboard
+      - run: python3 -m unittest test_collector test_cloud_publish test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
+      - run: python3 -m unittest test_local
         working-directory: local
-        run: python3 -m unittest test_local
-      - name: Test profit reports
-        run: node local/test_profit_report.js
+      - run: node local/test_profit_report.js
 
   collect:
-    if: github.ref == 'refs/heads/main'
-    needs: test
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: market-collector
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: refs/heads/main
           persist-credentials: false
-      - name: Collect public market data
-        id: collect
-        continue-on-error: true
-        run: python3 collector.py
-      - name: Validate and stage public files
-        run: python3 stage_public.py market
-      - name: Save available hourly data
+      - name: Verify the production checkout
+        run: python3 -m unittest test_collector test_cloud_publish test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
+      - name: Collect, checkpoint and publish validated public phases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ ! -f market/manifest.json ]; then
-            exit 0
-          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git diff --cached --quiet; then
-            git commit -m 'Update public market history'
-            gh auth setup-git --hostname github.com
-            git push origin HEAD:main
-          fi
-      - name: Report collector failure
-        if: steps.collect.outcome == 'failure'
-        run: exit 1
+          gh auth setup-git --hostname github.com
+          python3 cloud_publish.py
