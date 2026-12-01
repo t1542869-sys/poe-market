@@ -33,7 +33,6 @@ jobs:
       - run: python3 -m unittest test_collector test_cloud_publish test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
       - run: python3 -m unittest test_local
         working-directory: local
-      - run: node local/test_profit_report.js
 
   collect:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')

@@ -5,11 +5,9 @@ from math import isfinite
 from threading import RLock
 
 if __package__:
-    from .market_data import HOUR
-    from .profit import COINS
+    from .market_data import COINS, HOUR
 else:
-    from market_data import HOUR
-    from profit import COINS
+    from market_data import COINS, HOUR
 
 LOCK = RLock()
 GRAPHS = OrderedDict()

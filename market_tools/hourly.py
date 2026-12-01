@@ -9,13 +9,11 @@ import statistics
 import tempfile
 import time
 
-from local.market_data import MARKET_LIMIT
+from local.market_data import COINS, MARKET_LIMIT
 from local.safe_http import decompress_limited, read_limited
 HOUR = 3600
 VERSION = 1
 REALMS = ('poe1', 'poe2')
-COINS = {'C': 'Metadata/Items/Currency/CurrencyRerollRare',
-         'D': 'Metadata/Items/Currency/CurrencyModValues'}
 CATEGORIES = {
     'DivinationCards': '命運卡', 'Essences': '精髓', 'Maps': '地圖',
     'MapFragments': '地圖碎片與門票', 'Currency': '通貨', 'Scarabs': '聖甲蟲',

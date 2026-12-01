@@ -10,7 +10,7 @@ const ItemNames = (() => {
   const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
   const compare = new Intl.Collator('zh-Hant').compare;
   const get = (realm, id) => tables.get(realm)?.rows.get(id);
-  const label = (realm, id) => get(realm, id)?.label ?? '雙語名稱待匯入';
+  const label = (realm, id) => get(realm, id)?.label ?? '缺少完整雙語名稱';
   const coinId = value => Object.hasOwn(coinIds, value) ? coinIds[value] : value;
 
   function index(items) {
@@ -49,7 +49,7 @@ const ItemNames = (() => {
         return result.warning || '';
       }).catch(() => {
         pending.delete(realm);
-        return '名稱資料無法載入，請從「雙語道具名稱」檢查或匯入';
+        return '名稱資料無法載入，請在「系統設定」查看名稱覆蓋';
       }));
     }
     return pending.get(realm);
@@ -84,20 +84,17 @@ const ItemNames = (() => {
   const panel = el('itemNameSetup');
   const realm = el('itemNameRealm');
   const status = el('itemNameStatus');
-  const submit = el('itemNameImport');
   let request = 0;
 
   function explain(result) {
     const unresolved = result.unresolved || [];
-    const prefix = result.saved === false ? '覆蓋不足，已保留原名稱資料。' : '';
     const total = result.catalogue == null ? '' : '　可選雙語道具 ' + result.catalogue + ' 筆。';
     const versions = Object.values(result.hashes || {});
     const version = versions.length ? '　' + (result.pinned ? '已核對建議版本' : '本機版本') +
       ' · ' + versions.map(sha => sha.slice(0, 8)).join(' / ') : '';
-    status.textContent = prefix + '市場名稱 ' + result.bilingual + '／' + result.observed + '。' + total + version;
+    status.textContent = '市場名稱 ' + result.bilingual + '／' + result.observed + '。' + total + version;
     el('itemNameUnresolved').hidden = !unresolved.length;
     el('itemNameMissing').value = unresolved.join('\n');
-    el('itemNameReload').hidden = !result.saved;
   }
 
   async function audit() {
@@ -107,8 +104,6 @@ const ItemNames = (() => {
       const data = await response.json();
       if (version !== request) return;
       if (!response.ok) throw Error(data.error || '無法讀取名稱覆蓋');
-      el('itemNameEnSource').href = data.sources.english;
-      el('itemNameZhSource').href = data.sources.traditional;
       explain(data);
     } catch (error) {
       if (version === request) status.textContent = error.message;
@@ -121,38 +116,6 @@ const ItemNames = (() => {
       audit();
     }
   });
-  realm.addEventListener('change', () => {
-    el('itemNameEnglish').value = '';
-    el('itemNameTraditional').value = '';
-    audit();
-  });
+  realm.addEventListener('change', audit);
   el('itemNameAudit').onclick = audit;
-  el('itemNameReload').onclick = () => window.location.reload();
-  submit.onclick = async () => {
-    const en = el('itemNameEnglish').files[0], zh = el('itemNameTraditional').files[0];
-    if (!en || !zh || en.size > 900000 || zh.size > 900000) {
-      status.textContent = '請各選一份不超過 900 KB 的英文及繁中 base_items JSON 檔。';
-      return;
-    }
-    const version = ++request;
-    submit.disabled = true;
-    realm.disabled = true;
-    status.textContent = '正在以完整 ID 核對兩份語言檔…';
-    try {
-      const payload = {realm:realm.value, english:await en.text(), traditional:await zh.text()};
-      const response = await fetch('/item-names/import', {
-        method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token':d.csrf},
-        body:JSON.stringify(payload),
-      });
-      const result = await response.json();
-      if (version !== request) return;
-      if (!response.ok && response.status !== 422) throw Error(result.error || '名稱匯入失敗');
-      explain(result);
-    } catch (error) {
-      if (version === request) status.textContent = error.message;
-    } finally {
-      submit.disabled = false;
-      realm.disabled = false;
-    }
-  };
 })();

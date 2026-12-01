@@ -6,7 +6,7 @@
 
   function navigate() {
     const hash = location.hash.slice(1);
-    const marketPage = ['watch', 'rates', 'arbitrage'].includes(hash);
+    const marketPage = ['watch', 'rates'].includes(hash);
     const requested = marketPage ? 'market' : hash;
     const page = pages.some(section => section.dataset.page === requested) ? requested : 'overview';
     const next = marketPage ? hash : page;
@@ -20,10 +20,6 @@
     }
     window.showModulesPage(page, route);
     window.showExchangePage(route);
-    if (page === 'profit' || page === 'settings') {
-      $(page === 'profit' ? 'profitMessage' : 'settingsProfitMessage').append($('pMessage'));
-      $('pMessage').hidden = false;
-    }
     load();
   }
 
