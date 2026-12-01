@@ -6,9 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import time
 import xml.etree.ElementTree as ET
 import zlib
 from urllib.parse import urlsplit
+from adoption.pob_equipment import equipped
 
 REALMS = ('poe1', 'poe2')
 FEATURES = ('skill', 'ascendancy', 'mechanic', 'build', 'unique', 'rare', 'gem', 'material')
@@ -47,7 +49,13 @@ def feature(row):
         value_type = affix.get('type', 'unknown')
         if value_type not in ('fixed', 'random', 'unknown'):
             raise ValueError('詞綴型別無效')
-        affixes.append(dict(id=aid, min=low, max=high, type=value_type))
+        feature = dict(id=aid,min=low,max=high,type=value_type)
+        numbers = affix.get('observed_numbers')
+        if numbers is not None:
+            if not isinstance(numbers,list) or any(type(v) not in (int,float) or not -1e9<=v<=1e9 for v in numbers):
+                raise ValueError('詞綴觀測值無效')
+            feature['observed_numbers'] = numbers
+        affixes.append(feature)
     if affixes:
         item['affixes'] = sorted(affixes, key=canonical)
     return canonical(item)
@@ -117,18 +125,22 @@ def pob_features(raw):
             skill = gem.get('skillId') or gem.get('nameSpec')
             if skill and gem.get('enabled','true') == 'true':
                 values.append(dict(kind='gem',id=skill))
-    return values
+    return values + equipped(root)
 
 
 def database(path):
     con = sqlite3.connect(path)
     con.execute("""CREATE TABLE IF NOT EXISTS adoption(
         cohort TEXT, observed INTEGER, denominator INTEGER, features TEXT,
-        digest TEXT, permitted INTEGER, PRIMARY KEY(cohort,observed))""")
+        digest TEXT, permitted INTEGER, available INTEGER, PRIMARY KEY(cohort,observed))""")
+    if 'available' not in {row[1] for row in con.execute('PRAGMA table_info(adoption)')}:
+        con.execute('ALTER TABLE adoption ADD COLUMN available INTEGER')
+        con.execute('UPDATE adoption SET available=?',(int(time.time()),))
+        con.commit()
     return con
 
 
-def ingest(db, payload):
+def ingest(db, payload, received=None):
     keys, at, total, counts, permit = normalize(payload)
     digest = hashlib.sha256(canonical([total, counts, permit]).encode()).hexdigest()
     cohort = canonical(keys)
@@ -138,26 +150,28 @@ def ingest(db, payload):
             if existing[0] != digest:
                 raise ValueError('同觀測時間已有不同內容，請以另一次觀測匯入')
             return False
-        db.execute('INSERT INTO adoption VALUES(?,?,?,?,?,?)',
-                   (cohort, at, total, canonical(counts), digest, permit))
+        db.execute('INSERT INTO adoption VALUES(?,?,?,?,?,?,?)',
+                   (cohort, at, total, canonical(counts), digest, permit,
+                    max(at,int(time.time()) if received is None else received)))
     return True
 
 
-def reports(db, realm, league, limit=300, public=False):
+def reports(db, realm, league, limit=300, public=False, as_of=None):
     result = []
-    for cohort, at, total, raw, digest, _ in db.execute("""
+    cutoff = 2**63-1 if as_of is None else as_of
+    for cohort, at, total, raw, digest, permit, available in db.execute("""
         SELECT a.* FROM adoption a
         WHERE json_extract(a.cohort,'$.realm')=? AND json_extract(a.cohort,'$.league')=?
-          AND (NOT ? OR a.permitted) AND a.observed=(
-            SELECT MAX(b.observed) FROM adoption b WHERE b.cohort=a.cohort AND (NOT ? OR b.permitted))
+          AND a.available<=? AND (NOT ? OR a.permitted) AND a.observed=(
+            SELECT MAX(b.observed) FROM adoption b WHERE b.cohort=a.cohort AND b.available<=? AND (NOT ? OR b.permitted))
         ORDER BY a.observed DESC
-    """, (realm, league, public, public)):
+    """, (realm, league, cutoff, public, cutoff, public)):
         group = json.loads(cohort)
         references = {}
         for lag in (6, 24, 168):
             old = db.execute("""
-                SELECT denominator,features,digest FROM adoption WHERE cohort=? AND observed=? AND (NOT ? OR permitted)
-            """, (cohort, at - lag * HOUR, public)).fetchone()
+                SELECT denominator,features,digest FROM adoption WHERE cohort=? AND observed=? AND available<=? AND (NOT ? OR permitted)
+            """, (cohort, at - lag * HOUR, cutoff, public)).fetchone()
             references[lag] = (old[0], json.loads(old[1]), old[2]) if old else None
         for key, n in sorted(json.loads(raw).items(), key=lambda pair: (-pair[1], pair[0])):
             changes = {}
@@ -165,7 +179,8 @@ def reports(db, realm, league, limit=300, public=False):
                 known = ref is not None and key in ref[1]
                 changes[lag] = dict(pp=100 * (n / total - ref[1][key] / ref[0]) if known else None,
                                     denominator=ref[0] if ref else None, reference=ref[2] if ref else None)
-            result.append(dict(**group, observed_at=at, source_type='player_adoption',
+            result.append(dict(**group, observed_at=at, available_at=available,
+                               public_aggregation_allowed=bool(permit), source_type='player_adoption',
                                feature=json.loads(key), sample=n, denominator=total, rate=n / total,
                                low_sample=total < 30, changes=changes, snapshot_id=digest))
             if len(result) >= limit:

@@ -58,3 +58,26 @@ class CatalogTest(unittest.TestCase):
             ingest(db, sample(players=[dict(sample_id='anonymous',pob=xml)]))
             rows = reports(db,'poe1','League')
             self.assertEqual({r['feature']['kind'] for r in rows},{'ascendancy','gem'})
+
+    def test_active_pob_gear_and_availability(self):
+        xml = """<PathOfBuilding><Items activeItemSet="2"><Item id="1">Rarity: RARE
+Actual ring
+Gold Ring
+Item Level: 82
+Implicits: 1
+(implicit) +15% to Fire Resistance
++47 to maximum Life
+Adds 4 to 7 Cold Damage
+Corrupted
+</Item><ItemSet id="1"><Slot name="Ring 1" itemId="0"/></ItemSet>
+<ItemSet id="2"><Slot name="Ring 1" itemId="1"/></ItemSet></Items></PathOfBuilding>"""
+        with database(':memory:') as db:
+            ingest(db, sample(players=[dict(sample_id='anon',pob=xml)],
+                              public_aggregation_allowed=True), received=AT+3600)
+            self.assertEqual(reports(db,'poe1','League',public=True,as_of=AT),[])
+            row, = reports(db,'poe1','League',public=True,as_of=AT+3600)
+            self.assertEqual(row['feature']['slot'],'Ring 1')
+            self.assertEqual(row['feature']['base'],'Gold Ring')
+            self.assertEqual(row['feature']['variant'],'corrupted')
+            numbers = [f['observed_numbers'] for f in row['feature']['affixes']]
+            self.assertIn([4,7],numbers)
