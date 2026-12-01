@@ -108,12 +108,11 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
     for market in markets:
         a, b = market['market_pair']
         va, vb = (market['volume_traded'][item] for item in (a, b))
-        if va and vb:
-            league = market['league']
-            rows.extend([
-                (realm, league, hour, a, b, float(va), float(vb), vb / va, observed, origin),
-                (realm, league, hour, b, a, float(vb), float(va), va / vb, observed, origin),
-            ])
+        league = market['league']
+        rows.extend([
+            (realm, league, hour, a, b, float(va), float(vb), vb / va if va else None, observed, origin),
+            (realm, league, hour, b, a, float(vb), float(va), va / vb if vb else None, observed, origin),
+        ])
     with db() as c:
         c.executemany('''
             INSERT INTO market(realm,league,hour,item,quote,units,quote_units,price,observed_at,price_origin)
@@ -122,7 +121,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
                 units=excluded.units, quote_units=excluded.quote_units, price=excluded.price,
                 observed_at=excluded.observed_at, price_origin=excluded.price_origin
             WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
-               OR excluded.price != market.price OR market.observed_at IS NULL
+               OR excluded.price IS NOT market.price OR market.observed_at IS NULL
         ''', rows)
         c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
                   (realm,hour,repo,observed))
@@ -357,25 +356,26 @@ def nonneg(x):
     if not math.isfinite(x) or x<0:raise ValueError('請輸入有限的非負數')
     return x
 
-def data(realm,league,quote,item,include_history=True):
+def data(realm,league,quote,item,include_history=True,include_series=True):
     with db() as c:
         leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? UNION SELECT league FROM profit_sessions WHERE realm=? UNION SELECT league FROM profit_trades WHERE realm=? ORDER BY league',(realm,realm,realm,realm,realm))]
         if not league and leagues:league=leagues[0]
         p=(realm,league)
-        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
+        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? AND price > 0 GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
         if quote not in quotes and quotes:quote=quotes[0]
-        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=?',p).fetchone()[0]
+        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=? AND price > 0',p).fetchone()[0]
         market=[];hist=[]
         if last is not None:
-            for r in c.execute('SELECT * FROM market WHERE realm=? AND league=? AND quote=? AND hour=? ORDER BY quote_units DESC',(*p,quote,last)):
+            for r in c.execute('SELECT * FROM market WHERE realm=? AND league=? AND quote=? AND hour=? AND price > 0 ORDER BY quote_units DESC',(*p,quote,last)):
                 a=dict(r)
                 for h in (1,4,24,168):
                     prev=c.execute('SELECT price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? AND hour=?',(*p,quote,r['item'],last-h*3600)).fetchone()
-                    a['change'+str(h)]=(r['price']/prev[0]-1)*100 if prev and prev[0]>0 else None
+                    a['change'+str(h)]=(r['price']/prev[0]-1)*100 if prev and prev[0] else None
                     if h==24:a['volume24']=(r['units']/prev[1]-1)*100 if prev and prev[1]>0 else None
                 market.append(a)
             if (not item or item not in [r['item'] for r in market]) and market:item=market[0]['item']
-            hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
+            if include_series:
+                hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
         runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)] if include_history else []
         builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history else []
     for b in builds:
@@ -648,7 +648,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'error': '遊戲代號無效'}, 400)
         if url.path == '/data':
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
-                                        query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
+                                        query.get('item', [''])[0], query.get('history') != ['0'],
+                                        query.get('series') != ['0']), csrf=CSRF))
         try:
             if url.path == '/item-names':
                 result = {'ids': item_catalog.bundled_ids(realm)}

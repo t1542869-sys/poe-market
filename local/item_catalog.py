@@ -112,6 +112,13 @@ def bundled_ids(realm):
     return json.loads(Path(__file__).with_name('observed-items.json').read_text(encoding='utf-8'))[realm]
 
 
+def matches(entries, ident, query):
+    row = entries.get(ident, {})
+    needle = unicodedata.normalize('NFKC', query.strip()).casefold()
+    return any(needle in unicodedata.normalize('NFKC', name).casefold()
+               for name in (ident, row.get('en', ''), row.get('zh', ''), *row.get('aliases', [])))
+
+
 def resolver(entries, item_id):
     def normalize(value):
         return unicodedata.normalize('NFKC', value.strip()).casefold()

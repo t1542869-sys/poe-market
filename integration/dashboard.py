@@ -8,9 +8,11 @@ import time
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
 from integration.reader import LICENSED_REPO, decoder, local_fixture, remote, report
+from local import item_catalog
 from local.safe_http import read_limited
 from local.storage_paths import prepare_directory, private_root
 from market_tools.ninja_series import open_series, view
+from market_tools import client_view
 from radar.monitor import connect, guide, guides_as_of, snapshots
 
 ITEM_QUOTES={'C':'Metadata/Items/Currency/CurrencyRerollRare',
@@ -55,6 +57,7 @@ def cached_health(db, repo, realm, state, now):
 
 def load(db, name, realm, league, query, repo=None, now=None):
     now=int(time.time()) if now is None else now
+    direct_local = not repo
     repo=repo or LICENSED_REPO
     root=private_root()
     def public(path):
@@ -64,54 +67,92 @@ def load(db, name, realm, league, query, repo=None, now=None):
         return dict(rows=cached_health(db,repo,realm,runtime_state(root),now))
 
     if name=='market':
-        requested=query.get('hour')
-        index,status,received=public(f'market_index/{realm}/index.json')
-        if requested:
-            hour=int(requested)
-            if hour<0 or hour%3600 or hour>=now//3600*3600:
-                raise ValueError('請選擇已結束的 UTC 整點')
-            path=f'market_index/{realm}/{hour}.json.gz'
-        else:
-            if not index or not index.get('latest'):
-                return dict(status=status,rows=[],index=index)
-            path='market_index/'+index['latest']['path']
-        archive,archive_state,verified=public(path)
-        if archive is None:
-            return dict(status=archive_state, rows=[], index=index)
-        if archive['realm']!=realm:
-            raise ValueError('行情檔遊戲別不符')
-        book=archive['leagues'].get(league)
-        if book is None:
-            return dict(status='league_unavailable',leagues=sorted(archive['leagues']),rows=[])
-        offset=max(0,min(int(query.get('offset',0)),100_000))
-        coin=query.get('coin','C')
+        requested = query.get('hour')
+        hour = int(requested) if requested else None
+        coin = query.get('coin','C')
         if coin not in ITEM_QUOTES:
             raise ValueError('未知計價幣')
+        if hour is not None and (hour<0 or hour%3600 or hour>=now//3600*3600):
+            raise ValueError('請選擇已結束的 UTC 整點')
+        archive, archive_state, verified, index = None, 'not_published', None, None
+        book = client_view.report(db,realm,league,coin,hour) if direct_local else None
+        if book is not None:
+            archive_state, hour = 'ok', book['hour']
+        else:
+            index,status,received=public(f'market_index/{realm}/index.json')
+            latest = (index or {}).get('latest')
+            local_hour = client_view.latest_hour(db,realm,league) if hour is None else None
+            if local_hour is not None and (not latest or local_hour > latest['hour']):
+                book = client_view.report(db,realm,league,coin,local_hour)
+                hour, archive_state = local_hour, 'cached'
+            else:
+                if hour is None and not latest:
+                    return dict(status=status,rows=[],index=index)
+                path=(f'market_index/{realm}/{hour}.json.gz' if hour is not None
+                      else 'market_index/'+latest['path'])
+                archive,archive_state,verified=public(path)
+                if archive is None:
+                    book = client_view.report(db,realm,league,coin,hour)
+                    if book is None:
+                        return dict(status=archive_state, rows=[], index=index)
+                    hour, archive_state = book['hour'], 'cached'
+                else:
+                    if archive['realm']!=realm:
+                        raise ValueError('行情檔遊戲別不符')
+                    hour, book = archive['hour'], archive['leagues'].get(league)
+                    if book is None:
+                        return dict(status='league_unavailable',leagues=sorted(archive['leagues']),rows=[])
+                    if status == 'stale':
+                        archive_state = 'stale'
         watch = json.loads(query.get('watch', '[]'))
-        if (not isinstance(watch, list) or len(watch) > 30
+        if (not isinstance(watch, list) or len(watch)>30
                 or any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in watch)):
             raise ValueError('自選資料格式不符')
+        try:
+            names = item_catalog.names(realm, root)
+        except (OSError, ValueError):
+            names = item_catalog.builtin(realm)
+        metrics = [row for row in book['metrics'] if row['quote']==coin]
         watched = set(watch)
-        changes = [row for row in book['metrics'] if row['quote'] == coin and row['item_id'] in watched]
-        rows=[r for r in book['metrics'] if r['quote']==coin and query.get('search','').casefold() in r['item_id'].casefold()]
-        if query.get('only_watch') == '1':
-            rows = [row for row in rows if row['item_id'] in watched]
-        rows.sort(key=lambda row:(row['quote_units'] is not None,row['quote_units'] or 0,row['units'] or 0),
-                  reverse=True)
-        return dict(status='stale' if status=='stale' or archive_state=='stale' else archive_state,
-                    observed_at=archive['hour'],verified_at=verified,source=archive['source'],scenario=archive['scenario'],
-                    categories=book['categories'],coverage=len(book['items']),items=book['items'],
-                    rows=rows[offset:offset+50],total=len(rows),leagues=sorted(archive['leagues']),
-                    watch_rows=changes)
+        changes = [row for row in metrics if row['item_id'] in watched]
+        search = query.get('search','')[:100]
+        category = query.get('category','')
+        rows = [row for row in metrics if item_catalog.matches(names,row['item_id'],search)
+                and (not category or row['category']==category)
+                and (query.get('only_watch') != '1' or row['item_id'] in watched)]
+        sort = query.get('sort','amount')
+        metric = {'amount':'quote_units','volume':'units','price':'price','relative':'relative_volume'}.get(sort)
+        if sort=='name':
+            rows.sort(key=lambda row: (names.get(row['item_id'],{}).get('en',row['item_id']).casefold(), row['item_id']))
+        else:
+            if metric is None:
+                raise ValueError('未知行情排序')
+            rows.sort(key=lambda row: (row[metric] is not None, row[metric] or 0, row['item_id']),reverse=True)
+        offset=max(0,min(int(query.get('offset',0)),100_000))
+        return dict(status=archive_state, observed_at=hour, verified_at=verified,
+                    source=archive.get('source') if archive else None,
+                    scenario=archive.get('scenario') if archive else None,
+                    categories=sorted({row['category'] for row in metrics}),coverage=len(book['items']),
+                    items=book['items'],rows=rows[offset:offset+50],total=len(rows),
+                    leagues=sorted(archive['leagues']) if archive else [league], watch_rows=changes)
     if name=='history':
         item=query.get('item','')
         quote=ITEM_QUOTES.get(query.get('coin','C'))
-        if not item or len(item)>300 or quote is None:
+        bridge=ITEM_QUOTES.get(query.get('bridge',''))
+        if not item or len(item)>300 or quote is None or bridge in (quote,item):
             raise ValueError('道具或計價幣無效')
-        points=[dict(hour=h,price=p,units=q,quote_units=v,source_origin=src) for h,p,q,v,src in db.execute("""
-            SELECT hour,price,units,quote_units,price_origin FROM public_market.market
-            WHERE realm=? AND league=? AND item=? AND quote=? ORDER BY hour DESC LIMIT 168
-        """,(realm,league,item,quote))]
+        if 'duration' in query:
+            duration=int(query['duration'])
+            end=int(query['end'])
+            if duration not in client_view.RANGES or end < 0 or end%3600 or end>=now//3600*3600:
+                raise ValueError('圖表區間無效')
+            points=client_view.series(db,realm,league,item,quote,bridge,end,duration)
+            return dict(status='ok' if any(p['units'] is not None for p in points) else 'not_cached',
+                        source_type='exchange_trade_converted' if bridge else 'exchange_trade', rows=points)
+        points=[dict(hour=h,price=p,units=q,quote_units=v,source_origin=src) for h,p,q,v,src in db.execute(
+            'SELECT hour,price,units,quote_units,price_origin FROM public_market.market '
+            'WHERE realm=? AND league=? AND item=? AND quote=? ORDER BY hour DESC LIMIT 168',
+            (realm,league,item,quote))]
         return dict(status='ok' if points else 'not_cached',source_type='exchange_trade',rows=list(reversed(points)))
     state=runtime_state(root)
     if name=='estimates':

@@ -11,7 +11,7 @@
   const statusText={ok:'已讀取',cached:'使用已驗證快取',stale:'離線或來源無回應，顯示最後快取',
     not_published:'雲端尚未發布',source_unavailable:'資料來源目前不可用',not_configured:'外部來源待配置',
     manual_or_unavailable:'尚無合法樣本',manual_import:'人工合法樣本',authorized_inbox:'授權樣本批次',
-    not_cached:'本機沒有此交易對的歷史，可在本機儲存補回已發布時段',private:'私人執行資料',
+    not_cached:'本機沒有此交易路徑的歷史，可在本機儲存補回已發布時段',private:'私人執行資料',
     league_unavailable:'該聯盟沒有可用報告',deferred:'已排入限流等待',error:'上次更新失敗',
     not_read:'尚未讀取快取',not_due:'尚未到期',settled:'已結算',unknown:'到期資料缺失',
     blocked:'來源存取受限',backlog:'尚待補齊',waiting:'等待發布',missing:'缺少時段',
@@ -68,6 +68,7 @@
   }
   function showDetail(title) {
     $('moduleItem').hidden=false;
+    $('moduleMarketRange').hidden=true;
     $('moduleItemLabel').textContent=title;
     for(const id of ['modulePrice','moduleVolume','moduleEvidence'])$(id).replaceChildren();
   }
@@ -122,23 +123,89 @@
       if (realm === state.realm && league === state.league) root.textContent = error.message;
     }
   }
-  async function marketDetail(row) {
-    const result=await get('history',{item:row.item_id,coin:row.quote});
-    showDetail(name(row.item_id)+' ／ '+row.quote);
-    if(row.exchange_path) details.append(node('p','折算路徑 '+row.exchange_path.map(leg=>leg.item_id+' → '+leg.quote_id).join('；')));
-    details.append(node('p',statusText[result.status]||result.status));
-    chart('modulePrice','本機直接交易均價',result.rows.filter(point=>point.price!=null).map(point=>[point.hour,point.price]),3600);
-    chart('moduleVolume','本機成交道具量',result.rows.filter(point=>point.units!=null).map(point=>[point.hour,point.units]),3600);
+  const marketStates = {
+    trades: 'GGG 直接成交', converted: '同小時折算', zero_trades: '確認零成交',
+    missing: '時段缺失', unreported: '此交易對未回報', unavailable_path: '缺少折算路徑',
+  };
+  const money = (value, unit, digits) => value == null ? '—' : fmt(value, digits) + ' ' + unit;
+  let marketSelection = null;
+  let chartRequest = 0;
+
+  function marketChart(id, title, points, key, bars) {
+    const target = $(id);
+    const svg = (tag, attributes, label) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.entries(attributes).forEach(([name,value]) => el.setAttribute(name, value));
+      if (label != null) el.textContent = label;
+      return el;
+    };
+    target.replaceChildren(textElement('h4', title));
+    if (!points.length) return;
+    const values = points.map(row => row[key]).filter(Number.isFinite);
+    const hi = values.length ? Math.max(...values) : 0;
+    const lo = bars ? 0 : values.length ? Math.min(...values) : 0;
+    const axis = svg('svg', {viewBox:'0 0 860 172', role:'img', 'aria-label':title});
+    const x = index => 78 + index * 746 / Math.max(points.length-1, 1);
+    const y = value => 140 - (value-lo)/(hi-lo || 1)*112;
+    axis.append(svg('path',{d:'M78 18V140H824',fill:'none',stroke:'#596e75'}));
+    const labels = svg('g',{fill:'#b5c6c8','font-size':12});
+    labels.append(svg('text',{x:4,y:26},fmt(hi,6)),svg('text',{x:4,y:138},fmt(lo,6)),
+      svg('text',{x:78,y:160},time(points[0].hour)),
+      svg('text',{x:824,y:160,'text-anchor':'end'},time(points.at(-1).hour)));
+    axis.append(labels);
+    if (!bars) {
+      let path = '', previous = -2;
+      points.forEach((row,i) => {
+        if (!Number.isFinite(row[key])) return;
+        path += (i === previous+1 ? 'L' : 'M') + x(i) + ' ' + y(row[key]);
+        previous = i;
+      });
+      axis.append(svg('path',{d:path,fill:'none',stroke:'#9defcd','stroke-width':2.4}));
+    }
+    const width = Math.max(2, Math.min(20, 500/points.length));
+    points.forEach((row,i) => {
+      const value = row[key];
+      if (!Number.isFinite(value)) return;
+      const marker = bars ? svg('rect',{x:x(i)-width/2,y:Math.min(y(value),139),width,
+        height:Math.max(1,140-y(value)),fill:'#72ade1','data-hour':row.hour,'data-units':value})
+        : svg('circle',{cx:x(i),cy:y(value),r:points.length>72?1.8:3,
+          fill:'#9defcd','data-hour':row.hour,'data-price':value});
+      marker.append(svg('title',{},time(row.hour)+' ・ '+fmt(value,6)+' ・ '+(marketStates[row.state] || row.state)));
+      axis.append(marker);
+    });
+    target.append(axis);
   }
+
+  async function marketDetail(row, hour = state.marketHour) {
+    if (!Number.isInteger(hour)) return;
+    const request = ++chartRequest;
+    const revision = state.read;
+    marketSelection = {row,hour};
+    showDetail(name(row.item_id)+' ／ '+row.quote+' ｜ '+time(hour));
+    $('moduleMarketRange').hidden=false;
+    const bridge = row.source_type === 'exchange_trade_converted' ? (row.quote === 'C' ? 'D' : 'C') : '';
+    const result=await get('history',{item:row.item_id,coin:row.quote,bridge,end:hour,duration:$('moduleDuration').value});
+    if (request !== chartRequest || revision !== state.read) return;
+    const basis = bridge ? '（'+bridge+' 交易對）' : '（'+row.quote+' 交易對）';
+    details.append(node('p', '單位為每件道具的 '+row.quote+'；成交量以道具件數計算'+basis+'。缺檔或未回報留白，確認零成交以基線短柱表示。'));
+    if(bridge) details.append(node('p','價格以同小時 '+bridge+' 作橋接折算，成交總額以直接成交為準。'));
+    if (result.status !== 'ok') details.append(node('p',statusText[result.status]||result.status));
+    marketChart('modulePrice','成交均價 '+row.quote+'／件',result.rows,'price',false);
+    marketChart('moduleVolume','成交量（道具件數）'+basis,result.rows,'units',true);
+  }
+
   function market(data) {
     describe(data);
+    state.marketHour=data.observed_at;
     watchSummary(data);
-    if(data.coverage!=null)note.textContent+=' ｜ 涵蓋 '+data.coverage+' 個道具，包括未有直接報價的品項';
+    const category = $('moduleCategory');
+    options(category,['',...(data.categories || [])],category.value,value=>value || '全部');
+    if(data.coverage!=null)note.textContent+=' ｜ 涵蓋 '+data.coverage+' 個道具';
     if(data.leagues?.length&&data.status==='league_unavailable')note.textContent+=' ｜ 可用聯盟 '+data.leagues.join('、');
     const entries=data.rows.filter(row=>!$('moduleOnlyWatch').checked||watch.has(marketKey(row)));
-    makeTable(rows,['道具','品類','自選','均價','道具量','計價側量','價變 1h / 4h / 24h / 7d','相對量','來源'],
-      entries.map(row=>[
-        button(name(row.item_id),()=>marketDetail(row)),row.category,
+    makeTable(rows,['道具','品類','自選','均價／件','價變 1h／4h／24h／7d','成交量（件）','成交總額',
+      '成交量較昨日同時段','相對成交量','資料口徑'],entries.map(row=>[
+        button(name(row.item_id),()=>marketDetail(row,data.observed_at)),row.category,
         button(watch.has(marketKey(row))?'移除':'加入',()=>{
           const key=marketKey(row);
           if(watch.has(key)) {
@@ -152,10 +219,14 @@
           if ($('moduleOnlyWatch').checked) return refresh();
           market(data);
         }),
-        fmt(row.price,5),fmt(row.units),fmt(row.quote_units),
-        [1,4,24,168].map(h=>fmt(row.changes[h],2)).join(' / '),fmt(row.relative_volume),
-        row.source_type==='exchange_trade_converted'?'同小時折算':row.state==='zero_trades'?'確認無成交':'GGG 真實成交',
+        money(row.price,row.quote,6),
+        [1,4,24,168].map(h=>percent(row.changes[h])).join(' ／ '),
+        fmt(row.units),money(row.quote_units,row.quote,2),percent(row.volume24_change),
+        row.relative_volume == null ? '—' : fmt(row.relative_volume)+'×（'+row.observed_hours+' 小時）',
+        (marketStates[row.state] || row.state) +
+          (row.source_type==='exchange_trade_converted'?'；量為 '+(row.quote==='C'?'D':'C')+' 交易對':''),
       ]));
+    rows.append(node('p','價變以各指定前一時段同一路徑比較；成交量變化以 24 小時前同一時段比較；相對量以之前 24 小時可比成交量的中位數為基準。掛單估價可在「獨立估價與掛單」查看。'));
     $('modulePaging').hidden=!data.total||data.total<=50;
     $('modulePrev').disabled=state.offset===0;
     $('moduleNext').disabled=state.offset+50>=data.total;
@@ -271,6 +342,7 @@
     if(!main.open||document.hidden||!state.realm)return;
     const revision=++state.read, selected=$('moduleName').value;
     $('moduleItem').hidden=true;
+    marketSelection=null;
     $('modulePaging').hidden=true;
     $('moduleFilters').hidden=selected!=='market';
     $('moduleWatch').hidden=selected!=='market';
@@ -278,7 +350,8 @@
     $('moduleImport').hidden=!['adoption','radar'].includes(selected);
     const params={};
     if(selected==='market') {
-      Object.assign(params,{coin:$('moduleCoin').value,search:$('moduleSearch').value,offset:state.offset});
+      Object.assign(params,{coin:$('moduleCoin').value,search:$('moduleSearch').value,category:$('moduleCategory').value,
+        sort:$('moduleSort').value,offset:state.offset});
       const selected = selectedWatch();
       if (selected.items.length) params.watch = JSON.stringify(selected.items);
       if ($('moduleOnlyWatch').checked && !selected.limited) params.only_watch = '1';
@@ -303,6 +376,15 @@
   $('moduleNext').onclick=()=>{state.offset+=50;refresh();};
   $('moduleScope').onchange=()=>{state.scope=JSON.parse($('moduleScope').value);refresh();};
   $('moduleOnlyWatch').onchange=()=>{state.offset=0;refresh();};
+  for (const field of ['moduleCategory','moduleSort','moduleHour']) {
+    $(field).onchange=()=>{state.offset=0;refresh();};
+  }
+  $('moduleSearch').onkeydown=event=>{
+    if(event.key==='Enter'){event.preventDefault();state.offset=0;refresh();}
+  };
+  $('moduleDuration').onchange=()=>{
+    if (marketSelection) marketDetail(marketSelection.row,marketSelection.hour).catch(error=>{note.textContent=error.message;});
+  };
   $('moduleCoin').onchange=()=>{state.offset=0;refresh();};
   main.addEventListener('toggle',()=>{if(main.open){refresh();loadHealth();}else state.read++;});
   $('moduleHealth').addEventListener('toggle', loadHealth);

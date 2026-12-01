@@ -680,7 +680,7 @@ def active_session(db, realm, league, include_items=True):
 
 def last_setup(db, realm, league):
     row = db.execute("""
-        SELECT strategy,scope,quote,cadence,items,tabs,exilence_scope FROM profit_sessions
+        SELECT strategy,scope,quote,cadence,items,tabs,exilence_scope,item_mode FROM profit_sessions
         WHERE realm=? AND league=? ORDER BY id DESC LIMIT 1
     """, (realm, league)).fetchone()
     if row is None:
@@ -700,7 +700,7 @@ def last_setup(db, realm, league):
     items = json.loads(row['items'])
     return dict(strategy=row['strategy'], scope=row['scope'], quote=row['quote'], cadence=row['cadence'] // 60,
                 items='\n'.join(f'{item} | {match}' if match else item for item, match in items.items()),
-                tabs=json.loads(row['tabs']), costs=costs)
+                tabs=json.loads(row['tabs']), costs=costs, item_mode=row['item_mode'])
 
 
 def view(db, realm, league, include_history=True, before=None, before_trade=None, limit=None):

@@ -257,7 +257,11 @@
       const setup = data.setup;
       $('pStrategy').value = setup?.strategy ?? '';
       $('pScope').value = setup?.scope ?? '';
-      $('pItems').value = setup?.items ?? 'C\nD';
+      $('pItems').value = setup?.item_mode === 'stash' ? 'C\nD' : (setup?.items ?? 'C\nD');
+      if (data.exilence && setup?.item_mode === 'stash') {
+        $('pFromExilence').checked = true;
+        show('pItemEntry', false);
+      }
       $('pCoin').value = setup?.quote ?? 'C';
       $('pCadence').value = setup?.cadence ?? 30;
       draftItems();
