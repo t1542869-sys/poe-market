@@ -58,16 +58,16 @@ def cached_health(db, repo, realm, state, now):
 
 def equipment_cost(path, guide, realm, league, now):
     """Estimate the required equipment from explicit, exact same-league listing keys."""
-    required = {compact([claim['id'], claim.get('variant')]): claim for claim in guide['claims']
-                if claim['role'] == 'required' and claim['kind'] in ('unique', 'rare')}
-    prices = {key: [] for key in required}
+    required = {(compact([claim['id'], claim.get('variant')]), compact(claim.get('slot'))): claim
+                for claim in guide['claims'] if claim['role'] == 'required' and claim['kind'] in ('unique', 'rare')}
+    prices = {key: [] for key, _ in required}
     if required and path.is_file():
         with closing(open_series(path)) as store:
             for scope, stamp in store.execute(
                     'SELECT scope,observed FROM ninja_scope WHERE observed<=?', (now,)):
                 if json.loads(scope)[:2] != [realm, league]:
                     continue
-                for key in required:
+                for key in prices:
                     latest = store.execute("""
                         SELECT data FROM ninja_changes WHERE scope=? AND item_key=? AND observed<=?
                         ORDER BY observed DESC LIMIT 1
@@ -79,10 +79,11 @@ def equipment_cost(path, guide, realm, league, now):
                     if type(price) in (int, float) and math.isfinite(price) and price >= 0:
                         prices[key].append((price, stamp))
     rows = []
-    for key, claim in required.items():
+    for (key, _), claim in required.items():
         matches = prices[key]
         price, stamp = matches[0] if len(matches) == 1 else (None, None)
-        rows.append(dict(item=claim['id'], variant=claim.get('variant'), price=price, observed_at=stamp))
+        rows.append(dict(item=claim['id'], slot=claim.get('slot'), variant=claim.get('variant'),
+                         price=price, observed_at=stamp))
     known = [row['price'] for row in rows if row['price'] is not None]
     return dict(rows=rows, coverage=len(known), total=len(rows), subtotal=sum(known) if known else None,
                 source_type='listing_estimate', quote='C')

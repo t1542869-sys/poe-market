@@ -142,7 +142,8 @@ class IntegrationTest(unittest.TestCase):
         variant = dict(variant='A', corrupted=None, links=None, gemLevel=None, gemQuality=None)
         guide = dict(id='build-cost', realm='poe1', league='L', patch='p', observed_at=now-7200,
                      build='Fixture', source_url='https://example.org/guide', evidence='approved',
-                     claims=[dict(id='id', kind='unique', role='required', evidence='fixture', variant=variant),
+                     claims=[dict(id='id', kind='unique', role='required', evidence='fixture', variant=variant, slot='Ring 1'),
+                             dict(id='id', kind='unique', role='required', evidence='fixture', variant=variant, slot='Ring 2'),
                              dict(id='other', kind='rare', role='required', evidence='fixture')])
         with patch('time.time', return_value=now-3600):
             dashboard.import_local('radar','poe1','L',guide)
@@ -156,9 +157,9 @@ class IntegrationTest(unittest.TestCase):
             observe(quotes,'poe1','L','UniqueArmour',now+3600,fetch=payload(100))
         with app.db() as db:
             estimate = dashboard.load(db,'radar','poe1','L',{'guide':'build-cost'},now=now)
-            self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(1,2,8))
+            self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(2,3,16))
             self.assertEqual(estimate['source_type'],'listing_estimate')
-            self.assertIsNone(estimate['rows'][1]['price'])
+            self.assertIsNone(estimate['rows'][2]['price'])
             with self.assertRaises(ValueError):
                 dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)
 

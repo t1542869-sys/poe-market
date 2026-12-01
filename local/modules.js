@@ -280,8 +280,8 @@
     cost.textContent = '掛牌估價覆蓋 ' + result.coverage + '／' + result.total + ' 項 ｜ 已知小計 ' +
       (result.subtotal == null ? '未知' : fmt(result.subtotal) + ' C') +
       ' ｜ 須相同聯盟、道具與變體。材料、製作與成交成本不包含在小計。';
-    makeTable(details, ['裝備', '變體', '掛牌估價 C', '觀測時間'], result.rows.map(row => [
-      reference(row.item), row.variant ? JSON.stringify(row.variant) : '未知', fmt(row.price), time(row.observed_at),
+    makeTable(details, ['裝備', '部位', '變體', '掛牌估價 C', '觀測時間'], result.rows.map(row => [
+      reference(row.item), row.slot, row.variant ? JSON.stringify(row.variant) : '未知', fmt(row.price), time(row.observed_at),
     ]));
   }
 

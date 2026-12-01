@@ -170,6 +170,7 @@
       if (data.status !== 'ok') {
         status.textContent = '缺少最近完整小時資料，等待 ' + utc(data.expected) + ' GGG 行情。';
         if (route === 'rates') {
+          rates = null;
           for (const id of ['rateFrom', 'rateTo', 'rateChart', 'rateHistory']) $(id).replaceChildren();
         }
         if (route === 'arbitrage') {
