@@ -65,6 +65,21 @@ def observation(market, key):
                 quote_units=proceeds, price=proceeds / units if units else None)
 
 
+def quoted_observation(market, key, bridge=None):
+    if bridge is None:
+        return observation(market, key)
+    if market is None:
+        return dict(state='missing', price=None, units=None, quote_units=None)
+    league, item, quote = key
+    first = observation(market, (league,item,bridge))
+    second = observation(market, (league,bridge,quote))
+    if first['price'] is None or second['price'] is None:
+        return dict(state='unavailable_path',price=None,units=None,quote_units=None)
+    return dict(state='converted',price=first['price']*second['price'],units=first['units'],
+                quote_units=None, exchange_path=[dict(item_id=item,quote_id=bridge,**first),
+                                                  dict(item_id=bridge,quote_id=quote,**second)])
+
+
 def change(current, previous):
     return (current / previous - 1) * 100 if current is not None and previous else None
 
@@ -93,16 +108,24 @@ def hourly_report(root, realm, hour, min_units=10, min_samples=6, preloaded=None
         return None
     coverage = collections.defaultdict(set)
     metrics = collections.defaultdict(list)
-    for key in sorted(current):
-        league, item, quote = key
+    keys = {}
+    for league,item,quote in current:
         coverage[league].add(item)
-        coin = next((c for c, code in COINS.items() if code == quote), None)
-        if coin is None:
-            continue
-        now = observation(current, key)
-        prior = {lag: observation(hours[lag], key) for lag in (1, 4, 24, 168)}
-        base = [observation(hours[lag], key) for lag in range(1, 25)]
-        observed = [x['units'] for x in base if x['state'] != 'missing']
+        if quote in COINS.values():
+            keys[(league,item,quote)] = None
+    for league,item,bridge in sorted(keys.copy()):
+        quote = COINS['D'] if bridge == COINS['C'] else COINS['C']
+        alternative = (league,item,quote)
+        if alternative not in keys and item != quote and (league,bridge,quote) in current:
+            if quoted_observation(current, alternative, bridge)['price'] is not None:
+                keys[alternative] = bridge
+    for key, bridge in sorted(keys.items()):
+        league,item,quote = key
+        coin = next(c for c, code in COINS.items() if code == quote)
+        now = quoted_observation(current, key, bridge)
+        prior = {lag: quoted_observation(hours[lag], key, bridge) for lag in (1,4,24,168)}
+        base = [quoted_observation(hours[lag], key, bridge) for lag in range(1,25)]
+        observed = [x['units'] for x in base if x['units'] is not None]
         median = statistics.median(observed) if observed else None
         relative = now['units'] / median if median else None
         active = sum(v > 0 for v in observed)
@@ -111,7 +134,7 @@ def hourly_report(root, realm, hour, min_units=10, min_samples=6, preloaded=None
         price_changes = {lag: change(now['price'], old['price']) for lag, old in prior.items()}
         direction = '資料不足'
         if reason is None:
-            recent = [observation(hours[lag], key)['price'] for lag in (0, 1, 2, 3, 4)]
+            recent = [quoted_observation(hours[lag], key, bridge)['price'] for lag in (0, 1, 2, 3, 4)]
             if all(x is not None for x in recent):
                 delta = price_changes[4]
                 consistent = sum((a > b) - (a < b) for a, b in zip(recent, recent[1:]))
@@ -120,7 +143,8 @@ def hourly_report(root, realm, hour, min_units=10, min_samples=6, preloaded=None
             else:
                 reason = 'missing_consecutive_price'
         facts = dict(item_id=item, quote_id=quote, quote=coin, category=category(item),
-                     source_type='exchange_trade', **now, changes=price_changes,
+                     source_type='exchange_trade' if bridge is None else 'exchange_trade_converted',
+                     unit_basis_quote=bridge or quote, **now, changes=price_changes,
                      volume24_change=change(now['units'], prior[24]['units']),
                      comparison_states={lag: old['state'] for lag, old in prior.items()},
                      baseline_units=median, relative_volume=relative,

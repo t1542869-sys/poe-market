@@ -86,3 +86,27 @@ class HourlyTest(unittest.TestCase):
         self.assertEqual(len(report['rows']),2)
         self.assertNotIn('private',str(report))
         self.assertTrue(all(row['units_traded'] is None for row in report['rows']))
+
+    def test_cross_conversion_keeps_route_and_no_phantom_quantity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            file(root,'poe1',NOW,[('item',COINS['D'],5,10),(COINS['D'],COINS['C'],10,1000)])
+            rows=hourly_report(root,'poe1',NOW)['leagues']['L']['metrics']
+            row=next(r for r in rows if r['item_id']=='item' and r['quote']=='C')
+            self.assertEqual(row['price'],200)
+            self.assertIsNone(row['quote_units'])
+            self.assertEqual(row['unit_basis_quote'],COINS['D'])
+            self.assertEqual([part['price'] for part in row['exchange_path']],[2,100])
+
+    def test_private_estimate_history_stores_changed_rows_only(self):
+        from market_tools.ninja_series import open_series,observe,view
+        with open_series(':memory:') as db:
+            for i,price in enumerate((10,10,15)):
+                row=dict(id='alt',name='name',listingCount=3,chaosValue=price)
+                observe(db,'poe1','L','UniqueWeapon',NOW+i*HOUR,lambda *_:({'lines':[row]},'tag'))
+            snapshot=view(db,'poe1','L','UniqueWeapon')
+            self.assertEqual(snapshot['publication'],'private')
+            item=snapshot['rows'][0]['item_key']
+            history=view(db,'poe1','L','UniqueWeapon',item)['rows']
+            self.assertEqual([row['value']['values']['chaosValue'] for row in history],[15,10])
+            self.assertTrue(all(row['value']['units_traded'] is None for row in history))
