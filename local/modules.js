@@ -6,6 +6,7 @@
   let watch=new Set();
   try {watch=new Set(JSON.parse(localStorage.getItem(storageKey)||'[]'));} catch {}
   const time=ts=>ts==null?'未知':new Date(ts*1000).toISOString().slice(0,16).replace('T',' ')+' UTC';
+  const name = id => ItemNames.label(state.realm,id);
   const pretty=v=>v==null?'未知':Array.isArray(v)?v.join('／'):String(v);
   const statusText={ok:'已讀取',cached:'使用已驗證快取',stale:'離線或來源無回應，顯示最後快取',
     not_published:'雲端尚未發布',source_unavailable:'資料來源目前不可用',not_configured:'外部來源待配置',
@@ -99,7 +100,7 @@
     root.replaceChildren();
     if (!rows.length) root.append(node('p', selected.items.length ? '此時段沒有可用的自選行情' : '尚未加入自選道具'));
     else makeTable(root, ['道具', '1h 價變', '4h 價變', '24h 成交量變化', '相對量'],
-      rows.map(row => [button(row.item_id, () => marketDetail(row)), percent(row.changes['1']),
+      rows.map(row => [button(name(row.item_id), () => marketDetail(row)), percent(row.changes['1']),
         percent(row.changes['4']), percent(row.volume24_change), fmt(row.relative_volume)]));
     if (selected.limited) root.append(node('p', '摘要顯示此聯盟及計價幣的前 30 筆自選，或以可讀取的長度為限。'));
   }
@@ -123,7 +124,7 @@
   }
   async function marketDetail(row) {
     const result=await get('history',{item:row.item_id,coin:row.quote});
-    showDetail(row.item_id+' ／ '+row.quote);
+    showDetail(name(row.item_id)+' ／ '+row.quote);
     if(row.exchange_path) details.append(node('p','折算路徑 '+row.exchange_path.map(leg=>leg.item_id+' → '+leg.quote_id).join('；')));
     details.append(node('p',statusText[result.status]||result.status));
     chart('modulePrice','本機直接交易均價',result.rows.filter(point=>point.price!=null).map(point=>[point.hour,point.price]),3600);
@@ -137,7 +138,7 @@
     const entries=data.rows.filter(row=>!$('moduleOnlyWatch').checked||watch.has(marketKey(row)));
     makeTable(rows,['道具','品類','自選','均價','道具量','計價側量','價變 1h / 4h / 24h / 7d','相對量','來源'],
       entries.map(row=>[
-        button(row.item_id,()=>marketDetail(row)),row.category,
+        button(name(row.item_id),()=>marketDetail(row)),row.category,
         button(watch.has(marketKey(row))?'移除':'加入',()=>{
           const key=marketKey(row);
           if(watch.has(key)) {
@@ -262,7 +263,7 @@
     if(data.health)note.textContent+=' ｜ 已結算訓練樣本 '+data.health.mature_labels;
     const current=(index?.events||[]).filter(row=>row.league===state.league);
     makeTable(rows,['事件','資料品質','研究優先度','狀態'],
-      current.map(row=>[button(row.item_id,()=>eventDetail(row)),row.quality,fmt(row.priority,4),row.research_state]));
+      current.map(row=>[button(name(row.item_id),()=>eventDetail(row)),row.quality,fmt(row.priority,4),row.research_state]));
     if(data.notices?.length)rows.append(node('p','本機提醒 '+data.notices.filter(n=>n.id.startsWith(state.realm+'|'+state.league+'|')).length+' 筆'));
   }
   const render={market,estimates,adoption,radar,research};

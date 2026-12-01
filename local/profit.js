@@ -5,10 +5,6 @@
     realm: '', league: '', data: null, sessionKey: '', csv: null,
     snapshotKey: null, savingSnapshot: false, tradeKey: null, review: null, version: 0,
   };
-  const coins = {
-    'Metadata/Items/Currency/CurrencyRerollRare': 'Chaos Orb',
-    'Metadata/Items/Currency/CurrencyModValues': 'Divine Orb',
-  };
   const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', exilence: 'Exilence CE（本機）', unsaved: '未快照'};
   const classifications = {
     baseline: '期初基準', incomplete: '數量或估價缺失', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
@@ -20,7 +16,7 @@
   const show = (id, visible) => { $(id).hidden = !visible; };
   const message = text => { $('pMessage').textContent = text; };
   const context = () => ({realm: state.realm, league: state.league});
-  const itemName = item => coins[item] || item;
+  const itemName = item => ItemNames.label(state.realm, item);
   const drawValue = (value, unit) => value == null ? '—' : fmt(value, 4) + ' ' + unit;
   const key = () => crypto.randomUUID();
   const question = extra => new URLSearchParams({...context(), ...extra});

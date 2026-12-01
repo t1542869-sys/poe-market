@@ -4,7 +4,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -14,6 +14,7 @@ else:
     import storage_paths
     import profit_insights
     import exilence
+    import item_catalog
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -37,7 +38,7 @@ ASSETS = {
     '/': ('index.html', 'text/html'),
     '/dashboard.css': ('dashboard.css', 'text/css'),
     **{f'/{name}.js': (f'{name}.js', 'text/javascript')
-       for name in ('dashboard', 'profit', 'profit_report', 'modules')},
+       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names')},
 }
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -622,6 +623,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
                                         query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
         try:
+            if url.path == '/item-names':
+                try:
+                    return self.reply({'items': item_catalog.names(realm, storage_paths.private_root())})
+                except (ValueError, OSError):
+                    return self.reply({'items': item_catalog.builtin(realm),
+                                       'warning': '本機名稱檔無法使用，已保留內建名稱'})
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:
