@@ -31,4 +31,30 @@ PoE1 官方倉庫授權
 - 開啟刷圖收益時帶入同遊戲與聯盟的上次策略及範圍。建立基準後可在最後一筆快照直接結束。帶入上次耗材後請確認本段用量。
 - 展開「策略比較與現價重估」時讀取本機快照，以同遊戲、聯盟、計價幣及監控範圍分組。已核對的歷史費率以總淨收益除以對應時間。現價情境只用快取中可取得的 GGG 成交價，缺值區間會從估算覆蓋中排除。
 - 有足夠紀錄時顯示場次中位數及波動。產出排行與高價標記從可歸因的區間數量取得，歷史估價、成交紀錄及已實現收益保留於原本資料庫。
-- Exilence CE 的 CSV 是手動匯出且可能含篩選後資料。只在確認聯盟、倉庫範圍、實際快照時間和道具對照後，手動填寫數量或整理為 `item,quantity` CSV。保留未知數量為留白。直接自動讀取與隨程式啟動需要可確認的本機接口及第三方傳輸授權。
+- 仍可在確認聯盟、倉庫範圍、實際快照時間及道具對照後，將 Exilence CE 的手動匯出整理為 item,quantity CSV。保留未知數量為留白。
+
+Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
+
+- 先以合成資料驗收。使用真實帳號前，須明示接受 Exilence CE 的帳號授權及它向自身後端傳輸快照的行為。來源程式顯示單人模式亦會嘗試上傳。PoE Analytics 的適配器只連本機檔案，不讀取登入表、不呼叫私有網路 API，也不保存來源檔案或原始快照。
+- 取得核准後，在 Exilence CE 的 Settings → General 啟用 Auto snapshot，將間隔設為 5 分鐘。選用固定 PoE1 聯盟、倉庫範圍與設定檔；可將視窗最小化。程式自行管理快照時間，Analytics 只在開始、繼續或儲存時讀取已完成快照。若是同一筆、超過六分鐘或時間在未來，請等下一筆。區間以實際快照時間查既有 GGG 行情，遊玩計時以操作時間計算。
+- 在本機 Python 環境安裝一次選用依賴。從儲存庫根目錄執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt。
+- 在私人資料目錄（預設 ~/.poe-analytics/，亦可使用 POE_PRIVATE_ROOT）建立 exilence.json。以下為合成範例。用已確認的本機 beta.4 資料庫路徑、聯盟、設定檔 UUID、倉庫頁 ID 和道具對照替換。請勿將此設定檔或資料庫提交到 Git。此版本須手動確認道具對照，不猜測名稱或變體。
+
+  {
+    "format": "v2.0.0-beta.4",
+    "acknowledge_upload": false,
+    "database": "/home/you/.local/share/com.exilence.exilence-ce-ng/exilence-ce-ng.db",
+    "profile_id": "11111111-1111-7111-8111-111111111111",
+    "league": "Fixture",
+    "tabs": ["aaaaaaaaaa"],
+    "items": {
+      "Metadata/Items/Currency/CurrencyFixture": {
+        "name": "Fixture Orb", "type_line": "Fixture Orb", "frame_type": 5,
+        "tier": 0, "variant": "", "corrupted": false
+      }
+    }
+  }
+
+- 核准上傳後才將 acknowledge_upload 設為 true。若要由同一指令啟動 Exilence CE，額外加入 executable 欄位，值為已安裝且信任的絕對路徑；若已先開啟 Exilence CE，可省略。Windows 的 JSON 路徑可用正斜線。執行 python3 local/app.py --exilence --open，然後在指定 PoE1 聯盟的刷圖收益勾選 Exilence CE。每行輸入一個已對應的 GGG 市場 ID，計價幣 C、D 亦可用完整 ID 來設定對照。啟動時可能顯示 Exilence CE 視窗，可自行最小化；Analytics 結束時會保留其程序。
+- Exilence CE beta.4 會依上游估價篩選部分道具。快照缺列或對照有歧義時顯示未知；全部未知會拒絕該筆。實際估值只用 Analytics 既有的 GGG 行情。PoE2 與其他聯盟仍可使用原有來源。一般啟動方式仍可照常使用。
+- 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
