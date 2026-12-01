@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PoE 通貨交易所觀察</title>
+<style>body{font:15px system-ui;background:#111a1d;color:#e8eeed;margin:0 auto;padding:24px;max-width:1350px}input,select,button{font:inherit;margin:4px;padding:7px}table{border-collapse:collapse;width:100%}td,th{padding:7px;border-bottom:1px solid #455;text-align:left}.scroll{overflow:auto}.fields{display:flex;flex-wrap:wrap;gap:10px}svg{display:block;max-width:700px;width:100%;height:140px}.muted{color:#abc}</style>
+<h1>通貨交易所觀察</h1>
+<p>選入同一遊戲的已發布逐時索引。估價檔可以另外選入，會使用獨立的欄位。</p>
+<div class="fields"><label>GGG 小時檔 <input id="hours" type="file" multiple accept=".json,.gz"></label>
+<label>聯盟 <select id="league"></select></label><label>計價 <select id="coin"><option>C</option><option>D</option></select></label>
+<label>分類 <select id="category"></select></label><label>搜尋 ID <input id="search"></label><label><input id="only" type="checkbox"> 自選</label></div>
+<p id="coverage" class="muted"></p><p id="error" role="status"></p>
+<div class="scroll"><table id="rows"></table></div>
+<button id="prev">上一頁</button><span id="position"></span><button id="next">下一頁</button>
+<h2 id="item">選一道具查看歷史</h2>
+<figure><figcaption>成交均價</figcaption><svg id="prices" viewBox="0 0 600 120" aria-label="成交均價"></svg></figure>
+<figure><figcaption>道具成交量</figcaption><svg id="volumes" viewBox="0 0 600 120" aria-label="道具成交量"></svg></figure>
+<h2>poe.ninja 估價</h2><input id="estimate" type="file" accept=".json"><p id="estimatemeta" class="muted"></p><div class="scroll"><table id="estimates"></table></div>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), make=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
+const format=n=>n==null?'—':Number(n).toLocaleString('zh-TW',{maximumFractionDigits:4});
+const date=ts=>new Date(ts*1000).toISOString().slice(0,16).replace('T',' ')+' UTC';
+let history=[], page=0, filtered=[], watched=new Set(JSON.parse(localStorage.getItem('poe-watch-v1')||'[]'));
+function table(id, heads, rows){
+  const root=el(id), head=make('tr','');
+  heads.forEach(label=>head.append(make('th',label)));root.replaceChildren(head);
+  for(const data of rows){const row=make('tr','');for(const value of data){const cell=make('td','');
+    if(value instanceof Node)cell.append(value);else cell.textContent=value;row.append(cell)}root.append(row)}
+}
+function select(id, values){
+ const prior=el(id).value;el(id).replaceChildren(...values.map(v=>new Option(v,v)));
+ if(values.includes(prior))el(id).value=prior;
+}
+function filter(){
+ if(!history.length)return;
+ const report=history.at(-1), league=report.leagues[el('league').value];
+ if(!league)return;
+ const names=Object.keys(league.categories);
+ select('category',['全部',...names]);
+ const term=el('search').value.toLowerCase(), cat=el('category').value, quote=el('coin').value;
+ const matches=row=>row.quote===quote&&(cat==='全部'||row.category===cat)&&row.item_id.toLowerCase().includes(term)
+  &&(!el('only').checked||watched.has(key(row)));
+ filtered=league.metrics.filter(matches).sort((a,b)=>b.quote_units-a.quote_units);
+ el('coverage').textContent=[report.realm,date(report.hour),league.items.length+' 個 ID（含無 C/D 報價）',
+  ...Object.entries(league.categories).map(([k,v])=>k+' '+v),
+  '比較基準前 24 小時；同一交易對；價格缺失顯示 —'].join(' ｜ ');
+ page=Math.max(0,Math.min(page,Math.ceil(filtered.length/35)-1));
+ rows();
+}
+function key(row){return JSON.stringify([history.at(-1).realm,el('league').value,row.item_id,row.quote_id]);}
+function rows(){
+ table('rows',['道具','分類','收藏','均價','道具量','計價側量','1h %','4h %','24h %','7d %','同時段量變 %','相對量','基準覆蓋','狀態'],
+ filtered.slice(page*35,page*35+35).map(row=>{
+  const button=make('button',row.item_id.split('/').pop());button.title=row.item_id;button.onclick=()=>graphs(row);
+  const star=make('button',watched.has(key(row))?'移除':'加入');star.onclick=()=>{
+   const k=key(row); if(watched.has(k))watched.delete(k);else watched.add(k);
+   localStorage.setItem('poe-watch-v1',JSON.stringify([...watched]));filter();
+  };
+  return [button,row.category,star,...[row.price,row.units,row.quote_units,
+   row.changes['1'],row.changes['4'],row.changes['24'],row.changes['168'],
+   row.volume24_change,row.relative_volume].map(format),row.observed_hours+' / 24',
+   row.state==='zero_trades'?'零成交':row.direction];
+ }));
+ el('position').textContent=(page+1)+' / '+Math.max(1,Math.ceil(filtered.length/35));
+ el('prev').disabled=page===0;el('next').disabled=(page+1)*35>=filtered.length;
+}
+function graphs(row){
+ const context=el('league').value;
+ el('item').textContent=row.item_id+' ｜ '+history.at(-1).scenario.observe;
+ for(const [id,field] of [['prices','price'],['volumes','units']]){
+  const values=history.map(h=>{
+   const data=h.leagues[context];
+   return [h.hour,!data?null:(data.metrics.find(x=>x.item_id===row.item_id&&x.quote_id===row.quote_id)?.[field]??(field==='units'?0:null))];
+  });
+  const known=values.filter(x=>x[1]!==null), svg=el(id);svg.replaceChildren();
+  if(!known.length)continue;
+  const min=values[0][0],max=values.at(-1)[0],vmax=Math.max(...known.map(x=>x[1]),1);
+  let path='',previous=null;
+  for(const [hour,value] of known){
+   const x=14+570*(hour-min)/(max-min||1),y=108-94*value/vmax;
+   path+=(previous===hour-3600?' L':' M')+x+','+y;previous=hour;
+   const dot=document.createElementNS(svg.namespaceURI,'circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y);
+   dot.setAttribute('r',3);dot.setAttribute('fill','#79dec7');
+   const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=date(hour)+' '+format(value);
+   dot.append(title);svg.append(dot);
+  }
+  const line=document.createElementNS(svg.namespaceURI,'path');line.setAttribute('d',path);line.setAttribute('fill','none');
+  line.setAttribute('stroke','#79dec7');svg.prepend(line);
+ }
+}
+el('hours').onchange=async()=>{
+ try{
+  const files=[...el('hours').files];if(files.length>168||files.reduce((sum,f)=>sum+f.size,0)>32e6)throw Error('請選擇最多 168 份、總大小小於 32 MB 的索引檔');
+  let decoded=0;
+  const parsed=[];
+  for(const file of files){
+   if(!file.name.endsWith('.gz')){decoded+=file.size;parsed.push(JSON.parse(await file.text()));continue;}
+   const reader=file.stream().pipeThrough(new DecompressionStream('gzip')).getReader(), chunks=[];
+   try {
+    for(;;){
+     const {value,done}=await reader.read();if(done)break;
+     decoded+=value.byteLength;if(decoded>32e6)throw Error('解壓後的索引超過 32 MB');
+     chunks.push(value);
+    }
+    parsed.push(JSON.parse(await new Blob(chunks).text()));
+   } finally {await reader.cancel();}
+  }
+  if(parsed.some(x=>x.schema_version!==1||!x.leagues)||new Set(parsed.map(x=>x.realm)).size>1)throw Error('請使用同一遊戲的 GGG 索引');
+  history=[...new Map(parsed.map(h=>[h.hour,h])).values()].sort((a,b)=>a.hour-b.hour);
+  select('league',Object.keys(history.at(-1)?.leagues||{}));filter();el('error').textContent='';
+ }catch(e){el('error').textContent=e.message}
+};
+for(const id of ['league','coin','category','search','only'])el(id).oninput=()=>{page=0;filter()};
+el('prev').onclick=()=>{page--;rows()};el('next').onclick=()=>{page++;rows()};
+el('estimate').onchange=async()=>{
+ try{
+  const data=JSON.parse(await el('estimate').files[0].text());
+  if(!Array.isArray(data.rows)||data.rows.some(r=>r.source_type!=='listing_estimate'))throw Error('估價來源類型錯誤');
+  el('estimatemeta').textContent=[...data.scope,data.status,date(data.checked_at),'真實成交量未知'].join(' ｜ ');
+  table('estimates',['品項','變體','Chaos 估價','Divine 估價','參考幣估價','掛單數','觀測'],data.rows.slice(0,100).map(r=>
+    [r.name,JSON.stringify(r.variant),format(r.values.chaosValue),format(r.values.divineValue),format(r.values.primaryValue),
+     format(r.listing_count),date(r.seen_at)]));
+ }catch(e){el('error').textContent=e.message}
+};
+</script></html>

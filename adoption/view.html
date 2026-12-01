@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>玩家流派採用率</title><style>body{max-width:1200px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#151d21;color:#eef}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #455;text-align:left}input{margin:8px}svg{max-width:100%;height:70px}</style>
+<h1>玩家流派採用率</h1><p>比較同來源、賽季、模式、補丁和採樣口徑。採用率反映樣本中的裝備與流派使用情形。</p>
+<label>匯入採用率報告 <input type="file" id="file" accept=".json"></label><label>搜尋 <input id="search"></label>
+<p id="scope" role="status"></p><div style="overflow:auto"><table id="rows"></table></div>
+<script>
+const by=id=>document.getElementById(id), make=(tag,s)=>Object.assign(document.createElement(tag),{textContent:s});
+let data=[];
+const num=(v,d=2)=>v==null?'未知':Number(v).toLocaleString('zh-TW',{maximumFractionDigits:d});
+function report(){
+ const root=by('rows'), header=make('tr','');root.replaceChildren(header);
+ ['遊戲／聯盟','取樣口徑','分類／道具','詞綴','採用率','6h／24h／7d pp','來源／資料時間'].forEach(x=>header.append(make('th',x)));
+ const term=by('search').value.toLowerCase();
+ for(const row of data.filter(r=>JSON.stringify(r.feature).toLowerCase().includes(term)).slice(0,300)){
+  const tr=make('tr',''), feature=row.feature, labels=[row.realm+'／'+row.league,
+   [row.mode,row.patch,row.cohort].join('／'),[feature.kind,feature.slot,feature.base,feature.id,feature.variant,feature.role].filter(Boolean).join('／'),
+   (feature.affixes||[]).map(a=>[a.id,a.min==null?'範圍未知':a.min+'–'+a.max,a.type].join(' ')).join('；'),
+   num(row.rate*100)+'% '+row.sample+' / '+row.denominator+(row.low_sample?'（低樣本）':''),
+   [6,24,168].map(h=>num(row.changes[h].pp)+(row.changes[h].denominator?'（分母 '+row.changes[h].denominator+'）':'')).join('／'),
+   new Date(row.observed_at*1000).toISOString()];
+  labels.forEach(x=>tr.append(make('td',x)));
+  const a=make('a','來源'); const url=new URL(row.source); if(url.protocol==='https:')a.href=url.href;
+  tr.lastChild.append(' ',a);
+  const bar=document.createElement('progress');bar.max=1;bar.value=row.rate;tr.children[4].append(' ',bar);
+  root.append(tr);
+ }
+}
+by('file').onchange=async()=>{
+ try{const file=by('file').files[0];if(file.size>3000000)throw Error('報告超出大小限制');
+ const v=JSON.parse(await file.text());if(v.schema_version!==1||v.rows.some(r=>r.source_type!=='player_adoption'))throw Error('採用率格式有誤');
+ data=v.rows;report();by('scope').textContent=data.length+' 筆採用率；缺少的觀測時段保持未知。';
+ }catch(e){by('scope').textContent=e.message}
+};
+by('search').oninput=report;
+</script></html>

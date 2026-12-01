@@ -1,0 +1,108 @@
+import gzip
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from analysis.test_feedback import fixture
+from integration import dashboard, reader, worker
+from local import app, public_cache
+from market_tools.hourly import update
+from market_tools.ninja_series import open_series,observe
+
+NOW=1796101200
+
+
+class IntegrationTest(unittest.TestCase):
+    def setUp(self):
+        directory=tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root=Path(directory.name)
+        self.private=self.root/'private'
+        self.public=self.root/'public'
+        self.market=self.public/'market'
+        self.env=patch.dict('os.environ',POE_PRIVATE_ROOT=str(self.private),POE_REPORT_FIXTURE_ROOT=str(self.public))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.dbpatch=patch.object(app,'DB',self.root/'client.sqlite3')
+        self.dbpatch.start()
+        self.addCleanup(self.dbpatch.stop)
+        app.init()
+
+    def test_combined_sources_and_private_scheduling(self):
+        self.private.mkdir()
+        (self.private/'settings.json').write_text(json.dumps(dict(private_research=True)))
+        boundary=NOW//3600*3600
+        fixture(self.market,boundary)
+        update(self.market,self.public/'market_index',boundary+120)
+        import_data=dict(realm='poe1',league='L',patch='p',mode='trade',cohort='local approved',
+                         source='https://example.org/dataset',observed_at=boundary-3600,denominator=100,
+                         features=[dict(kind='rare',id='raw/item',count=20)],
+                         public_aggregation_allowed=True)
+        guide=dict(id='proof',realm='poe1',league='L',patch='p',observed_at=boundary-3600,build='Test',
+                   source_url='https://example.org/guide',evidence='approved',
+                   claims=[dict(id='raw/item',kind='material',role='required',relation='crafts',evidence='proof')],
+                   public_aggregation_allowed=True)
+        with patch('time.time',return_value=boundary+90):
+            dashboard.import_local('adoption','poe1','L',import_data)
+            dashboard.import_local('radar','poe1','L',guide)
+        now=boundary+120
+        run=worker.run(self.private,self.market,'sample',now)
+        self.assertEqual(run['research'],'ok')
+        self.assertEqual(run['radar'],'not_configured')
+        second=worker.run(self.private,self.market,'sample',now+5)
+        self.assertEqual(second,run)
+        with app.db() as db:
+            data=dashboard.load(db,'market','poe1','L',{},now=now)
+            self.assertEqual(data['observed_at'],boundary-3600)
+            self.assertTrue(data['rows'])
+            research=dashboard.load(db,'research','poe1','L',{},now=now)
+            target=research['index']['events'][0]['path']
+            detail=dashboard.load(db,'research','poe1','L',{'event':target},now=now)['event']
+            self.assertTrue(detail['hypotheses'])
+            self.assertTrue(any(x['source_type']=='player_adoption' for x in detail['support']))
+            self.assertEqual(detail['ai']['status'],'disabled')
+            self.assertEqual(dashboard.load(db,'adoption','poe1','L',{},now=now)['rows'][0]['sample'],20)
+            self.assertEqual(dashboard.load(db,'radar','poe1','L',{},now=now)['guides'][0]['id'],'proof')
+            self.assertEqual(dashboard.load(db,'estimates','poe1','L',{},now=now)['status'],'not_configured')
+            with self.assertRaises(ValueError):
+                dashboard.load(db,'research','poe2','L',{'event':target},now=now)
+
+    def test_public_cache_etag_reuse_offline_and_eviction(self):
+        with app.db() as db:
+            path='analysis/latest/poe1/index.json'
+            payload=json.dumps(dict(schema_version=1,events=[],realm='poe1')).encode()
+            responses=[]
+            def f(repo,path,tag):
+                responses.append(tag)
+                if tag:
+                    raise HTTPError(path,304,'not modified',{},None)
+                return payload,'tag1'
+            self.assertEqual(reader.report(db,reader.LICENSED_REPO,path,f,NOW)[1],'ok')
+            self.assertEqual(reader.report(db,reader.LICENSED_REPO,path,f,NOW+1)[1],'cached')
+            self.assertEqual(reader.report(db,reader.LICENSED_REPO,path,f,NOW+1000)[1],'cached')
+            self.assertEqual(responses,[None,'tag1'])
+            data,status,at=reader.report(db,reader.LICENSED_REPO,path,
+                                         lambda *_:(_ for _ in ()).throw(OSError('offline')),NOW+2000)
+            self.assertEqual(status,'stale')
+            self.assertEqual(data['events'],[])
+            self.assertEqual(at,NOW+1000)
+            with self.assertRaisesRegex(ValueError,'位置'):
+                reader.report(db,reader.LICENSED_REPO,'../private.sqlite3',f,NOW)
+            with db:
+                public_cache.prune(db,NOW+8*86400)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0],0)
+
+    def test_private_estimates_never_enter_public_cache(self):
+        self.private.mkdir()
+        with open_series(self.private/'economy.sqlite3') as store:
+            observe(store,'poe1','ninja','UniqueWeapon',NOW,lambda *_:({'lines':[
+                dict(id='one',name='Private series',listingCount=10,chaosValue=5)]},'tag'))
+        with app.db() as db:
+            estimates=dashboard.load(db,'estimates','poe1','L',{},now=NOW)
+            self.assertEqual(estimates['rows'][0]['values']['chaosValue'],5)
+            self.assertIsNone(estimates['rows'][0]['units_traded'])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0],0)
