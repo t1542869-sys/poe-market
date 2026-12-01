@@ -220,10 +220,12 @@
     if (event.conditions?.length) more.append(node('p', event.conditions.join('；')));
     for (const candidate of event.hypotheses || (hypothesis ? [hypothesis] : [])) {
       more.append(node('h4', candidate.kind), node('p', candidate.description), node('p', candidate.observe));
-      for (const ref of candidate.support || []) {
-        more.append(source(ref.url, ref.source_type + '／' + time(ref.observed_at)), node('br', ''));
-      }
       for (const contrary of candidate.counter || []) more.append(node('p', '反證 ' + contrary));
+    }
+    for (const ref of event.support || []) {
+      const proof = node('p', '支持證據 ' + (ref.evidence || ref.item_id || ref.source_type) + ' ／ ');
+      proof.append(source(ref.url, '查看來源（' + time(ref.observed_at) + '）'));
+      more.append(proof);
     }
     for (const contrary of event.counter_evidence || []) more.append(node('p', '反證 ' + contrary));
     for (const [kind, reason] of Object.entries(event.missing_sources || {})) {

@@ -37,12 +37,14 @@ def quantities(previous, current, flows):
     return net, products
 
 
-def add_item(table, item, units, old):
-    row = table.setdefault(item, dict(units=0, priced_units=0, value=0, extreme=0))
+def add_item(table, item, units, basis):
+    row = table.setdefault(item, dict(units=0, priced_units=0, value=0, extreme=0, manual=False))
     row['units'] += units
+    old = basis['value']
     if old is not None:
         row['priced_units'] += units
         row['value'] += units * old
+        row['manual'] |= basis['source'] == 'manual'
     return row
 
 
@@ -54,6 +56,7 @@ def ranked(items, get_price, products=False):
         old = row['value'] / row['priced_units'] if row['priced_units'] == row['units'] else None
         now = price['value']
         results.append(dict(item=item, units=row['units'], historical_price=old, price=now,
+                            historical_manual=row['manual'],
                             price_hour=min((leg['hour'] for leg in price['legs']), default=None),
                             price_source=price['source'],
                             change=(now / old - 1) * 100 if now is not None and old else None,
@@ -80,9 +83,10 @@ def summarize(db, realm, league, quote, now):
     for row in db.execute("""
         SELECT * FROM profit_sessions WHERE realm=? AND league=? AND quote=? ORDER BY id
     """, session_filter):
-        key = (row['strategy'], profit.scope_key(row))
+        items = json.loads(row['items'])
+        key = (row['strategy'], row['scope'], tuple(sorted(items.items())), tuple(sorted(json.loads(row['tabs']))))
         group = groups.setdefault(key, dict(strategy=row['strategy'], scope=row['scope'],
-                                   item_count=len(json.loads(row['items'])), sessions=0, maps=0,
+                                   item_count=len(items), sessions=0, maps=0,
                                    seconds=0, known_seconds=0, net=0, cost=0, cost_known=True,
                                    comparable_seconds=0, comparable_net=0, scenario_net=0,
                                    rates=[], products={}, expenses={}))
@@ -130,17 +134,17 @@ def summarize(db, realm, league, quote, now):
             net, products = quantities(previous, current, flows)
             observed = []
             for item, units in products.items():
-                basis = values.get('references', {}).get(item, previous[item]['price'])['value']
+                basis = values.get('references', {}).get(item, previous[item]['price'])
                 stats = add_item(group['products'], item, units, basis)
-                if basis is not None and basis > 0:
-                    observed.append((units * basis, stats))
+                if basis['value'] is not None and basis['value'] > 0:
+                    observed.append((units * basis['value'], stats))
             if len(observed) >= 3:
                 cutoff = 5 * median(value for value, _ in observed)
                 for value, stats in observed:
                     stats['extreme'] += value >= cutoff
             for flow in flows:
                 if flow['kind'] in ('inside_cost', 'outside_cost'):
-                    add_item(group['expenses'], flow['item'], flow['units'], json.loads(flow['price'])['value'])
+                    add_item(group['expenses'], flow['item'], flow['units'], json.loads(flow['price']))
 
             priced = {item: get_price(item)['value'] for item in net if net[item] or item in products}
             for flow in flows:

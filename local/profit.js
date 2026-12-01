@@ -358,6 +358,9 @@
       $('pSources').replaceChildren(...strategies.map(row => {
         const panel = document.createElement('details');
         panel.append(textElement('summary', row.strategy + ' ／ ' + row.scope + ' 的產出及耗材'));
+        if (row.products.some(item => item.extreme)) {
+          panel.append(textElement('p', '極高價按區間可歸因產出估計。至少三個品項，單項達該區間中位數五倍。'));
+        }
         for (const [heading, items, products] of [
           ['主要收益來源（依歷史可歸因產出）', row.products, true], ['已登記耗材', row.expenses, false],
         ]) {
@@ -369,7 +372,8 @@
           const itemTable = document.createElement('table');
           table(itemTable, ['道具', '數量', '歷史／當前單價', '價差', '當前來源時間', ...(products ? ['占比', '高價標記'] : [])],
             items.map(item => [itemName(item.item), fmt(item.units),
-              drawValue(item.historical_price, coin) + ' ／ ' + drawValue(item.price, coin),
+              drawValue(item.historical_price, coin) + (item.historical_manual ? '（含人工估價）' : '') +
+                ' ／ ' + drawValue(item.price, coin),
               item.change == null ? '未知' : fmt(item.change) + '%',
               item.price_hour == null ? (item.price_source === 'quote' ? '計價幣' : '未知') : timeAt(item.price_hour),
               ...(products ? [item.share == null ? '未知' : fmt(item.share * 100) + '%',
