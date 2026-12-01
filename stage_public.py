@@ -48,6 +48,7 @@ def check_data(root, relative, group):
 
 def stage(group, root=Path('.')):
     root = root.resolve()
+    groups = ('market_index', 'analysis') if group == 'derived' else (group,)
 
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=root)
@@ -58,9 +59,9 @@ def stage(group, root=Path('.')):
              + git('ls-files', '--others', '--exclude-standard', '-z'))
     paths = sorted({name.decode('utf-8') for name in names.split(b'\0') if name})
     for path in paths:
-        if not re.fullmatch(PATHS[group], path):
+        if not any(re.fullmatch(PATHS[family], path) for family in groups):
             raise ValueError('偵測到不在公開資料白名單內的變更')
-        check_data(root, path, group)
+        check_data(root, path, path.split('/', 1)[0])
     if paths:
         git('add', '--', *paths)
     return len(paths)
@@ -68,7 +69,7 @@ def stage(group, root=Path('.')):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('group', choices=PATHS)
+    parser.add_argument('group', choices=(*PATHS, 'derived'))
     args = parser.parse_args()
     try:
         count = stage(args.group)

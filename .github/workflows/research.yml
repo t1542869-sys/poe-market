@@ -1,17 +1,11 @@
 name: PoE supply and demand research
 on:
-  schedule:
-    - cron: '42 */3 * * *'
-  workflow_dispatch:
   pull_request:
     paths:
       - 'analysis/**'
       - '.github/workflows/research.yml'
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.ref || 'market-collector' }}
-  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -20,28 +14,3 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest analysis.test_engine analysis.test_feedback
-  publish:
-    if: github.ref == 'refs/heads/main'
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - run: python3 -m analysis.pipeline --source-commit "$(git rev-parse HEAD)"
-      - name: Validate and stage public files
-        run: python3 stage_public.py analysis
-      - name: Publish public research
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git diff --cached --quiet; then
-            git commit -m 'Publish PoE supply and demand research'
-            gh auth setup-git --hostname github.com
-            git push origin HEAD:main
-          fi

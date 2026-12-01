@@ -1,5 +1,6 @@
 """Scheduled public inference and feedback; no AI provider or private source is required."""
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 import time
@@ -7,6 +8,7 @@ import time
 from analysis.engine import HOUR, REALMS, generate, write
 from analysis.feedback import evaluate_daily, read_state, register, settle
 from analysis.knowledge import permitted
+from market_tools.hourly import read_hour
 
 
 def read_json(path):
@@ -30,14 +32,16 @@ def load_approved(directory, now):
     return rows
 
 
-def cycle(market, out, now, commit, evidence=(), private=False, min_samples=30):
+def cycle(market, out, now, commit, evidence=(), private=False, min_samples=30,
+          *, scheduled=False, fresh=True):
     state_path=out/'feedback.json'
     state=read_state(state_path)
+    previous=deepcopy(state) if scheduled else None
     settle(state,market,out,now,commit)
     for model in evaluate_daily(state,now,min_samples=min_samples):
         write(out/'models'/f"{model['id']}.json",model,immutable=True)
     slot=now//(3*HOUR)
-    if state.get('last_slot')!=slot:
+    if fresh and state.get('last_slot')!=slot:
         generate(market,out,now,commit,evidence,models=state['active'],private=private)
         summary={}
         for realm in REALMS:
@@ -57,7 +61,11 @@ def cycle(market, out, now, commit, evidence=(), private=False, min_samples=30):
         write(out/'signals.json',dict(schema_version=1,generated_at=now,signals=summary,
                                       delivery='local_opt_in'))
         state['last_slot']=slot
+    if scheduled and state==previous:
+        return None
     write(state_path,state)
+    if not (out/'manifest.json').is_file():
+        return {}
     result=read_json(out/'manifest.json')
     health=dict(schema_version=1,checked_at=now,pending=len(state['pending']),
                 mature_labels=sum(len(rows) for rows in state['labels'].values()),
@@ -70,12 +78,31 @@ def cycle(market, out, now, commit, evidence=(), private=False, min_samples=30):
     return result
 
 
+def scheduled_cycle(market, out, now, commit, approved=None):
+    boundary=now//HOUR*HOUR
+    manifest=read_json(market/'manifest.json')['realms']
+    fresh=all(manifest[realm].get('latest_hour')==boundary-HOUR
+              and manifest[realm]['next']==boundary
+              and read_hour(market,realm,boundary-HOUR) is not None for realm in REALMS)
+    due=read_state(out/'feedback.json').get('last_slot')!=now//(3*HOUR)
+    if not due:
+        print('Research slot already published; checking due outcomes')
+    elif not fresh:
+        print('Research deferred: latest complete hours are not available for both games')
+    evidence=load_approved(approved or out/'approved',now) if due and fresh else ()
+    return cycle(market,out,now,commit,evidence,scheduled=True,fresh=fresh) is not None
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--market',type=Path,default=Path('market'))
     parser.add_argument('--out',type=Path,default=Path('analysis'))
     parser.add_argument('--approved',type=Path,default=Path('analysis/approved'))
     parser.add_argument('--source-commit',required=True)
+    parser.add_argument('--if-due', action='store_true', help='Generate only a new, current-data slot; settle outcomes every run')
     parser.add_argument('--as-of',type=int,default=int(time.time()))
     args=parser.parse_args()
-    cycle(args.market,args.out,args.as_of,args.source_commit,load_approved(args.approved,args.as_of))
+    if args.if_due:
+        scheduled_cycle(args.market,args.out,args.as_of,args.source_commit,args.approved)
+    else:
+        cycle(args.market,args.out,args.as_of,args.source_commit,load_approved(args.approved,args.as_of))
