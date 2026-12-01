@@ -14,11 +14,42 @@
   <section><h2>總覽</h2>
     <p id="overviewProfit"></p><a href="#profit">查看收益統計</a>
     <h3>自選異動</h3><div id="overviewWatch"></div><a href="#watch">查看自選清單</a>
-    <div id="overviewArbitrage"><h3>套利摘要</h3><p>尚未提供套利分析。</p></div>
+    <h3>套利摘要</h3><p id="overviewArbitrage"></p><a href="#arbitrage">查看套利機會</a>
   </section>
 </div>
 <div data-page="market" hidden>
-  <section><h2>市場分析</h2><a href="#market">市場行情</a> · <a href="#watch">自選清單</a><div id="marketModules"></div></section>
+  <section><h2>市場分析</h2>
+    <a href="#market">市場行情</a> · <a href="#rates">通貨匯率</a> ·
+    <a href="#arbitrage">套利機會</a> · <a href="#watch">自選清單</a>
+    <div id="marketModules"></div>
+    <div id="exchangeRates" hidden>
+      <label>支付通貨 <select id="rateFrom"></select></label>
+      <label>取得通貨 <select id="rateTo"></select></label>
+      <p id="rateStatus" role="status"></p>
+      <p>資料為 GGG 每小時直接成交均價。雙向匯率互為倒數，兩側成交量來自同一交易對。</p>
+      <div id="rateChart"></div>
+      <div class="scroll"><table id="rateHistory"></table></div>
+    </div>
+    <div id="exchangeArbitrage" hidden>
+      <label>起始通貨 <select id="arbStart"><option value="">混沌石與神聖石</option></select></label>
+      <label>投入數量 <input id="arbAmount" type="number" min="1" max="1000000000" step="1" value="1"></label>
+      <label>最低收益率 (%) <input id="arbReturn" type="number" min="0" step="any" value="0"></label>
+      <label>最低成交量 <input id="arbVolume" type="number" min="0" step="any" value="0"></label>
+      <label>排序 <select id="arbSort"><option value="return">理論收益率</option><option value="volume">成交活躍度</option><option value="stability">匯率穩定性</option></select></label>
+      <button id="arbFilter">套用篩選</button>
+      <p id="arbStatus" role="status"></p>
+      <p>歷史理論值以同一完整小時的三組直接成交均價計算。成交量以各路徑起始幣表示，取三段換算後的最小量。匯率波動以之前三個整點各段的最大偏差表示。起始幣有多種時，依各幣成交量排名交錯顯示。</p>
+      <div class="scroll"><table id="arbResults"></table></div>
+      <div id="arbManual" hidden>
+        <h3>以遊戲內即時報價試算</h3>
+        <p>請填每段可成交的一組整數報價。試算另列剩餘通貨及金幣成本，實際成交取決於遊戲內庫存與報價。</p>
+        <div id="arbLegs"></div>
+        <label>三段金幣總成本 <input id="arbGold" type="number" min="0" step="1"></label>
+        <button id="arbRecalculate">試算</button>
+        <p id="arbManualResult" role="status"></p>
+      </div>
+    </div>
+  </section>
 </div>
 <div data-page="research" hidden>
   <section><h2>供需研究</h2><div id="researchModules"></div></section>
@@ -290,4 +321,4 @@ D</textarea></label>
     <button type="button">刪除此列</button>
   </div>
 </template>
-<script src="/item_names.js" defer></script><script src="/dashboard.js" defer></script><script src="/profit_report.js" defer></script><script src="/profit.js" defer></script><script src="/modules.js" defer></script><script src="/navigation.js" defer></script></html>
+<script src="/item_names.js" defer></script><script src="/dashboard.js" defer></script><script src="/profit_report.js" defer></script><script src="/profit.js" defer></script><script src="/modules.js" defer></script><script src="/exchanges.js" defer></script><script src="/navigation.js" defer></script></html>

@@ -6,9 +6,10 @@
 
   function navigate() {
     const hash = location.hash.slice(1);
-    const requested = hash === 'watch' ? 'market' : hash;
+    const marketPage = ['watch', 'rates', 'arbitrage'].includes(hash);
+    const requested = marketPage ? 'market' : hash;
     const page = pages.some(section => section.dataset.page === requested) ? requested : 'overview';
-    const next = page === 'market' && hash === 'watch' ? 'watch' : page;
+    const next = marketPage ? hash : page;
     if (route === next) return;
     route = next;
     document.documentElement.dataset.page = page;
@@ -18,6 +19,7 @@
       else link.removeAttribute('aria-current');
     }
     window.showModulesPage(page, route);
+    window.showExchangePage(route);
     if (page === 'profit' || page === 'settings') {
       $(page === 'profit' ? 'profitMessage' : 'settingsProfitMessage').append($('pMessage'));
       $('pMessage').hidden = false;

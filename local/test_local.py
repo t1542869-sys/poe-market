@@ -48,6 +48,81 @@ class Tests(unittest.TestCase):
             app.save('cloud_repo','test/repo'); manifest={'version':1,'realms':{'poe2':{'first':h,'next':h+3600,'status':'ok'}}}
             with patch.object(app.time, 'time', return_value=h+3600), patch.object(app,'github_json',side_effect=[manifest,{**payload(10,100),'next_change_id':h+3600}]):app.sync_cloud('poe2')
             self.assertEqual(app.data('poe2','Test','b','a')['market'][0]['price'],10)
+    def test_direct_exchange_and_triangles(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'DB', Path(tmp) / 'db.sqlite'):
+            app.init()
+            coin, divine = profit.COINS.values()
+            other, old = 'third-currency', 'historical-currency'
+            hour = 1_800_000_000
+            now = hour + 3600
+            def market(a, b, u, v, league='Test'):
+                return {'league': league, 'market_pair': [a, b], 'volume_traded': {a: u, b: v}}
+
+            # An exact reciprocal edge is one trade pair. All three edges are needed.
+            complete = [market(coin, other, 100, 200), market(other, divine, 40, 120),
+                        market(divine, coin, 60, 12)]
+            with patch.object(app.time, 'time', return_value=now):
+                for previous in range(hour - 3*3600, hour, 3600):
+                    app.ingest('poe1', previous, {'markets': complete + [market(coin, old, 6, 2)]})
+                app.ingest('poe1', hour, {'markets': complete + [market(coin, old, 0, 0),
+                            market(coin, other, 10, 20, 'Other')]})
+                app.ingest('poe2', hour, {'markets': complete[:2]})
+            cached = app.exchange.GRAPHS[app.DB, 'poe1', 'Test', hour]
+            self.assertEqual(set(cached.cycles), {coin, divine})
+
+            def exchange(realm='poe1', league='Test', stamp=now, **query):
+                with app.db() as c:
+                    return app.exchange.load(c, app.DB, realm, league, query, stamp)
+
+            summary = exchange(mode='summary')
+            self.assertEqual(summary['total'], 2)
+            self.assertAlmostEqual(summary['best'], 1.2)
+            routes = exchange(**{'from': coin})['rows']
+            self.assertEqual(len(routes), 1)
+            self.assertEqual(routes[0]['path'], [coin, other, divine, coin])
+            self.assertEqual(routes[0]['volume'], 10)
+            self.assertEqual(routes[0]['stability'], 0)
+            self.assertEqual(exchange(**{'from': coin, 'return': '21'})['rows'], [])
+            self.assertEqual(exchange(**{'from': coin, 'volume': '11'})['rows'], [])
+            self.assertEqual(exchange(realm='poe2')['rows'], [])
+            self.assertEqual(exchange(league='Other')['rows'], [])
+            self.assertEqual(exchange(stamp=now + 3600)['status'], 'stale')
+            direct = exchange(**{'mode': 'rates', 'from': divine, 'to': coin})['history'][-1]
+            self.assertEqual(direct, {'hour': hour, 'units': 60, 'received': 12, 'rate': 0.2})
+            historic = exchange(**{'mode': 'rates', 'from': coin, 'to': old})
+            self.assertEqual(historic['target'], old)
+            self.assertEqual(historic['history'][-2]['rate'], 1/3)
+            self.assertIsNone(historic['history'][-1]['rate'])
+            with self.assertRaises(ValueError):
+                exchange(volume='nan')
+
+    def test_triangles_require_complete_hours_and_limit_results(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'DB', Path(tmp) / 'db.sqlite'):
+            app.init()
+            coin, divine = profit.COINS.values()
+            hour = 1_800_000_000
+            def market(a, b, u, v):
+                return {'league': 'Test', 'market_pair': [a, b], 'volume_traded': {a: u, b: v}}
+
+            initial = [market(divine, coin, 15, 5)]
+            for index in range(25):
+                name = 'currency-' + str(index)
+                initial.extend([market(coin, name, 20, 40), market(name, divine, 10, 20)])
+
+            with patch.object(app.time, 'time', return_value=hour+3600):
+                app.ingest('poe1', hour-3600, {'markets': initial})
+                app.ingest('poe1', hour, {'markets': initial})
+            with app.db() as c:
+                result = app.exchange.load(c, app.DB, 'poe1', 'Test', {'from': coin}, hour+3600)
+                self.assertEqual(result['total'], 25)
+                self.assertEqual(len(result['rows']), 20)
+                self.assertTrue(all(row['stability'] is None for row in result['rows']))
+                c.execute('DELETE FROM public_market.cached_hours WHERE realm=? AND hour=?', ('poe1', hour))
+            with app.db() as c:
+                stale = app.exchange.load(c, app.DB, 'poe1', 'Test', {}, hour+3600)
+                self.assertEqual(stale['status'], 'stale')
+                self.assertNotIn('rows', stale)
+
     def test_cloud_zero_then_missing_retains_last_success(self):
         with tempfile.TemporaryDirectory() as t, patch.object(app, 'DB', Path(t)/'db.sqlite'):
             app.init()

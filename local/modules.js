@@ -392,12 +392,12 @@
   const selectedByPage = {market: 'market', research: 'research'};
   const sections = {market: ['market', 'estimates'], research: ['adoption', 'radar', 'research']};
   window.showModulesPage = (nextPage, nextRoute) => {
-    if (sections[page] && route !== 'watch') selectedByPage[page] = $('moduleName').value;
+    if (!main.hidden && route !== 'watch') selectedByPage[page] = $('moduleName').value;
     page = nextPage;
     route = nextRoute;
     contextKey = '';
     state.read++;
-    main.hidden = !sections[page];
+    main.hidden = !sections[page] || route === 'rates' || route === 'arbitrage';
     if (main.hidden) return;
     $(page + 'Modules').append(main);
     const allowed = route === 'watch' ? ['market'] : sections[page];

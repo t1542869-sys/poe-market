@@ -126,6 +126,7 @@ async function load(reset = false, publicOnly = false) {
       window.loadProfit?.(d.realm, d.league, page);
     }
     window.moduleContext?.(d.realm, d.league, page);
+    window.exchangeContext?.(d.realm, d.league, d.market_feed.latest_hour);
   } catch (error) {
     if (revision === loadRevision) $('msg').textContent = error.message;
   } finally {

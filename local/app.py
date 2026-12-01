@@ -5,7 +5,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity, exchange
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -17,6 +17,7 @@ else:
     import exilence
     import item_catalog
     import exilence_identity
+    import exchange
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -40,7 +41,7 @@ ASSETS = {
     '/': ('index.html', 'text/html'),
     '/dashboard.css': ('dashboard.css', 'text/css'),
     **{f'/{name}.js': (f'{name}.js', 'text/javascript')
-       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names', 'navigation')},
+       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names', 'navigation', 'exchanges')},
 }
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -116,6 +117,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
             (realm, league, hour, b, a, float(vb), float(va), va / vb if vb else None, observed, origin),
         ])
     with db() as c:
+        changes_before = c.total_changes
         c.executemany('''
             INSERT INTO market(realm,league,hour,item,quote,units,quote_units,price,observed_at,price_origin)
             VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -125,6 +127,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
             WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
                OR excluded.price IS NOT market.price OR market.observed_at IS NULL
         ''', rows)
+        changed = c.total_changes != changes_before
         c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
                   (realm,hour,repo,observed))
         if cursor_key is not None:
@@ -134,6 +137,15 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
                 (cursor_key, str(hour + HOUR)),
                 (progress_key(realm, repo), json.dumps(progress)),
             ])
+    if changed:
+        exchange.invalidate(DB, realm, hour)
+        if hour == observed // HOUR * HOUR - HOUR:
+            try:
+                with db() as c:
+                    exchange.prewarm(c, DB, realm, {row['league'] for row in markets}, hour)
+            except sqlite3.Error:
+                # Readers can retry the scan. Market ingestion is already committed.
+                pass
     return len(rows)
 
 
@@ -615,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code='-', size='-'):
         path = getattr(self, 'path', '').partition('?')[0]
-        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules')
+        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules', '/exchange')
         method = self.command if self.command in ('GET', 'POST') else '-'
         self.log_message('%s %s %s', method, path if path in known else '[local]', code)
 
@@ -700,6 +712,10 @@ class Handler(BaseHTTPRequestHandler):
                     result=dashboard.load(c,options.get('name'),realm,league,options,config('cloud_repo'))
                     public_cache.prune(c,int(time.time()))
                 return self.reply(result)
+            if url.path == '/exchange':
+                with db() as c:
+                    return self.reply(exchange.load(c, DB, realm, league,
+                                                    {k: v[0] for k, v in query.items()}, int(time.time())))
             if url.path == '/storage':
                 with db() as c:
                     return self.reply(public_cache.usage(c, DB, int(time.time())))
