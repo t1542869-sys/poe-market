@@ -838,6 +838,21 @@ class PrivacyTests(unittest.TestCase):
         callback.assert_not_called()
         self.assertEqual(replies, [403, 403])
 
+    def test_oauth_callback_allows_registered_top_level_return(self):
+        handler, replies = self.handler()
+        handler.headers['Sec-Fetch-Site'] = 'cross-site'
+        handler.headers['Sec-Fetch-Mode'] = 'navigate'
+        handler.headers['Sec-Fetch-Dest'] = 'document'
+        handler.path = '/oauth/callback?state=fixture&code=fixture&state=duplicate'
+        handler.send_local = lambda code, kind, content, location=None: replies.append((code, location))
+        with patch.object(app.STASH, 'callback') as callback:
+            handler.do_GET()
+            callback.assert_not_called()
+            handler.path = '/oauth/callback?state=fixture&code=fixture'
+            handler.do_GET()
+            callback.assert_called_once_with('fixture', 'fixture')
+        self.assertEqual(replies, [400, (303, '/#profit')])
+
     def test_http_response_security_policy_and_post_limits(self):
         handler, replies = self.handler(origin='http://127.0.0.1:8765', token=app.CSRF)
         handler.headers.replace_header('Content-Length', '2000001')
@@ -885,6 +900,81 @@ class PrivacyTests(unittest.TestCase):
             safe_http.read_limited(io.BytesIO(b'12345'), 4)
         with self.assertRaises(ValueError):
             safe_http.decompress_limited(gzip.compress(b'12345'), 4)
+
+    def test_private_automatic_snapshot_never_enters_public_network_or_cache(self):
+        requests = []
+        mock_token, mock_refresh, mock_item_id = 'test-access', 'test-refresh', 'synthetic-private-row'
+        strategy = 'synthetic-local-profit'
+        public_manifest = {'version': 1, 'realms': {}}
+
+        def recorded_https(_handler, request):
+            requests.append(request)
+            url = urlsplit(request.full_url)
+            if url.netloc == 'www.pathofexile.com' and url.path == '/oauth/token':
+                body = dict(access_token=mock_token, refresh_token=mock_refresh, scope='account:stashes',
+                            token_type='bearer', expires_in=3600)
+            elif url.netloc == 'api.pathofexile.com' and url.path == '/stash/League/aaaaaaaaaa':
+                body = dict(stash=dict(id='aaaaaaaaaa', items=[
+                    dict(id=mock_item_id, baseType='Synthetic Orb', stackSize=17)]))
+            elif url.netloc == 'raw.githubusercontent.com' and url.path.endswith('/market/manifest.json'):
+                body = public_manifest
+            else:
+                self.fail('unexpected outbound destination')
+            response = urllib.response.addinfourl(io.BytesIO(json.dumps(body).encode()),
+                                                  email.message.Message(), request.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(app, 'DB', Path(temp) / 'private.sqlite3'),
+              patch.object(app.time, 'time', return_value=NOW),
+              patch.object(urllib.request.HTTPSHandler, 'https_open', recorded_https)):
+            app.init()
+            adapter = stash_oauth.StashOAuth(client_id='fixture-client', clock=lambda: NOW)
+            with patch.object(app, 'STASH', adapter):
+                app.try_automatic()
+                manual = app.profit_action('start', 'poe2', 'League',
+                                           session_form(strategy=strategy))['session_id']
+                app.profit_action('snapshot', 'poe2', 'League',
+                                  dict(session_id=manual, key='csv', csv='item,quantity,price\nloot,4,1'))
+                app.try_automatic()
+                self.assertEqual(requests, [])
+                app.profit_action('end', 'poe2', 'League', dict(session_id=manual, discard=True))
+                consent = parse_qs(urlsplit(app.profit_action('oauth_begin', 'poe1', 'League', {})['url']).query)
+                adapter.callback(consent['state'][0], 'synthetic-code')
+                app.try_automatic()
+                self.assertEqual(len(requests), 1)
+                auto = app.profit_action('start', 'poe1', 'League',
+                                         session_form(strategy=strategy, items='loot | Synthetic Orb',
+                                                      tabs=['aaaaaaaaaa']))['session_id']
+                app.try_automatic()
+                self.assertEqual(len(requests), 2)
+                app.profit_action('oauth_logout', 'poe1', 'League', {})
+                app.try_automatic()
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(app.github_json('fixture/public', 'market/manifest.json'), public_manifest)
+                self.assertEqual(len(requests), 3)
+            with app.db() as c:
+                self.assertEqual(profit.detail(c, 'poe1', 'League', auto,
+                                              profit.preceding(c, auto)['id'])['items']['loot']['units'], 17)
+                self.assertEqual(profit.detail(c, 'poe2', 'League', manual,
+                                              profit.preceding(c, manual)['id'])['items']['loot']['units'], 4)
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0], 0)
+                private_dump = '\n'.join(c.iterdump())
+                self.assertIn(strategy, private_dump)
+                for confidential in (mock_token, mock_refresh, mock_item_id):
+                    self.assertNotIn(confidential, private_dump)
+        self.assertEqual([req.get_method() for req in requests], ['POST', 'GET', 'GET'])
+        self.assertEqual(requests[1].get_header('Authorization'), 'Bearer ' + mock_token)
+        self.assertTrue(requests[0].get_header('User-agent').startswith('OAuth fixture-client/'))
+        self.assertIsNone(requests[0].get_header('Authorization'))
+        self.assertIsNone(requests[2].get_header('Authorization'))
+        self.assertIsNone(requests[2].data)
+        for request in requests:
+            wire = repr((request.full_url, request.data, request.header_items()))
+            self.assertNotIn(strategy, wire)
+            self.assertNotIn(mock_refresh, wire)
+            self.assertNotIn(mock_item_id, wire)
 
 
 if __name__ == '__main__':
