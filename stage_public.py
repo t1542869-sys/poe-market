@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from local.market_data import MARKET_LIMIT, validate_markets
+from local.market_data import MARKET_LIMIT
+from public_contract import check
 from local.safe_http import decompress_limited, read_limited
 
 
@@ -20,6 +21,17 @@ PATHS = {
 }
 
 
+def unique_object(pairs):
+    candidate = dict(pairs)
+    if len(candidate) != len(pairs):
+        raise ValueError('公開資料欄位重複')
+    return candidate
+
+
+def reject_constant(_):
+    raise ValueError('公開資料含非有限數值')
+
+
 def check_data(root, relative, group):
     path = root / relative
     if (not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1):
@@ -28,22 +40,10 @@ def check_data(root, relative, group):
         content = read_limited(stream, MARKET_LIMIT)
     if path.suffix == '.gz':
         content = decompress_limited(content, MARKET_LIMIT)
-    data = json.loads(content)
-    if not isinstance(data, dict):
+    data = json.loads(content, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    if type(data) is not dict:
         raise ValueError('無效的公開資料結構')
-    if group == 'market':
-        if path.name == 'manifest.json':
-            if data.get('version') != 1 or set(data.get('realms', {})) != {'poe1', 'poe2'}:
-                raise ValueError('無效的官方成交清單')
-        elif (set(data) != {'next_change_id', 'markets'}
-              or data['next_change_id'] != int(path.name.split('.')[0]) + 3600
-              or validate_markets(data['markets']) != data['markets']):
-            raise ValueError('無效的官方成交資料')
-    elif path.parent.name == 'models':
-        if data.get('id') != path.stem or data.get('status') not in {'validated', 'rolled_back'}:
-            raise ValueError('無效的公開模型紀錄')
-    elif data.get('schema_version') != 1:
-        raise ValueError('無效的公開資料版本')
+    check(relative, data)
 
 
 def stage(group, root=Path('.')):
@@ -72,6 +72,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     try:
         count = stage(args.group)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, subprocess.CalledProcessError):
         raise SystemExit('公開資料驗證失敗，已停止發布。') from None
     print(f'Approved public files: {count}')

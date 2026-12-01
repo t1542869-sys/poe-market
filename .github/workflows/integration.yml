@@ -1,7 +1,7 @@
 name: PoE integrated acceptance
 on:
   pull_request:
-    paths: ['local/**', 'integration/**', 'analysis/**', 'adoption/**', 'radar/**', 'market_tools/**', 'stage_public.py', 'test_stage_public.py', '.github/workflows/integration.yml']
+    paths: ['local/**', 'integration/**', 'analysis/**', 'adoption/**', 'radar/**', 'market_tools/**', 'stage_public.py', 'public_contract.py', 'test_stage_public.py', '.github/workflows/integration.yml']
   workflow_dispatch:
 permissions:
   contents: read
