@@ -245,6 +245,58 @@ class ProfitTests(unittest.TestCase):
         after = self.summary(sid, finish)
         self.assertEqual([after[k] for k in ('quantity', 'change', 'asset', 'external', 'net')], [200, 240, 440, 200, 0])
 
+    def test_on_demand_strategy_revaluation_preserves_recorded_costs_and_history(self):
+        self.now -= 120
+        self.put_price('loot', CHAOS, 100, NOW-7200, NOW-3599)
+        self.put_price('loot', CHAOS, 120, NOW-3600, NOW+1)
+        sid = self.start(items='loot\nC')
+        self.snap(sid, 'start', {'loot': 10, CHAOS: 20})
+        self.tick(300)
+        end = self.snap(sid, 'end', {'loot': 12, CHAOS: 10}, reviewed=True, finish='end', maps=2, flows=[
+            dict(kind='inside_cost', item='C', units=10),
+            dict(kind='outside_cost', item='C', units=30),
+        ])
+        before = profit.view(self.db, 'poe1', 'League')
+        after = app.profit_insights.summarize(self.db, 'poe1', 'League', 'C', self.now)['strategies'][0]
+        self.assertEqual((after['net'], after['cost'], after['maps'], after['sessions']), (160, 40, 2, 1))
+        self.assertEqual((after['historical_rate'], after['current_rate'], after['comparable_seconds']),
+                         (1920, 2400, 300))
+        self.assertEqual(after['products'][0]['share'], 1)
+        self.assertEqual(after['products'][0]['historical_price'], 100)
+        self.assertEqual(after['expenses'][0]['units'], 40)
+        self.assertEqual(after['rated_sessions'], 1)
+        self.assertIsNone(after['volatility'])
+        self.assertEqual(before, profit.view(self.db, 'poe1', 'League'))
+        self.assertEqual(before['latest']['ts'], self.now)
+        self.assertEqual(len(before['setup']['costs']), 2)
+        self.assertEqual(self.summary(sid, end)['net'], 160)
+        unavailable = app.profit_insights.summarize(self.db, 'poe1', 'League', 'C', self.now+8*3600)['strategies'][0]
+        self.assertIsNone(unavailable['current_rate'])
+        self.assertEqual(unavailable['comparable_seconds'], 0)
+        self.assertEqual(app.profit_insights.summarize(self.db, 'poe2', 'League', 'C', self.now)['strategies'], [])
+        self.assertIsNone(profit.last_setup(self.db, 'poe1', 'Other'))
+
+    def test_strategy_rates_use_total_time_and_flag_high_value_output(self):
+        items = 'rare\nrefund\nminor'
+        for item, price in [('rare', 1000), ('refund', 2), ('minor', 1)]:
+            self.put_price(item, CHAOS, price, NOW-3600, NOW)
+        for seconds, quantity in [(120, 1), (480, 2)]:
+            sid = self.start(items=items)
+            self.snap(sid, 'start', {'rare': 0, 'refund': 0, 'minor': 0})
+            self.tick(seconds)
+            self.snap(sid, 'end', {'rare': quantity, 'refund': 1, 'minor': 1}, reviewed=True, finish='end')
+        row = app.profit_insights.summarize(self.db, 'poe1', 'League', 'C', self.now)['strategies'][0]
+        self.assertEqual(row['rated_sessions'], 2)
+        self.assertAlmostEqual(row['historical_rate'], 3006 * 3600 / 600)
+        self.assertAlmostEqual(row['median_rate'], (1003 * 3600 / 120 + 2003 * 3600 / 480) / 2)
+        self.assertGreater(row['volatility'], 0)
+        self.assertEqual(row['products'][0]['extreme'], 2)
+        same_name = self.start(items=items, scope='不同倉庫')
+        self.snap(same_name, 'start', {'rare': 0, 'refund': 0, 'minor': 0})
+        rows = app.profit_insights.summarize(self.db, 'poe1', 'League', 'C', self.now)['strategies']
+        self.assertEqual(len(rows), 2)
+        self.assertIsNone(rows[1]['historical_rate'])
+
     def test_profit_poll_only_fetches_stash_for_active_due_session(self):
         calls = []
         adapter = SimpleNamespace(

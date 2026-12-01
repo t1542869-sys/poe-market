@@ -29,7 +29,7 @@ function table(id, heads, rows) {
       row.append(cell);
     }
   }
-  const target = $(id);
+  const target = typeof id === 'string' ? $(id) : id;
   target.replaceChildren();
   appendRow(target.createTHead(), 'th', heads);
   const body = target.createTBody();

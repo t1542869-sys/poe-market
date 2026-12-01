@@ -11,7 +11,12 @@
     not_published:'雲端尚未發布',source_unavailable:'資料來源目前不可用',not_configured:'外部來源待配置',
     manual_or_unavailable:'尚無合法樣本',manual_import:'人工合法樣本',authorized_inbox:'授權樣本批次',
     not_cached:'本機沒有此交易對的歷史，可在本機儲存補回已發布時段',private:'私人執行資料',
-    league_unavailable:'該聯盟沒有可用報告',deferred:'已排入限流等待',error:'上次 更新失敗'};
+    league_unavailable:'該聯盟沒有可用報告',deferred:'已排入限流等待',error:'上次更新失敗',
+    not_read:'尚未讀取快取',not_due:'尚未到期',settled:'已結算',unknown:'到期資料缺失',
+    blocked:'來源存取受限',backlog:'尚待補齊',waiting:'等待發布',missing:'缺少時段',
+    not_available_as_of:'當時未有可用資料',missing_latest_file:'缺少最新時段檔',
+    awaiting_authorized_batch:'等待授權樣本',no_authorized_automatic_source:'未配置合法自動來源',
+    attempted:'已執行檢查'};
   const node=(tag,value)=>Object.assign(document.createElement(tag),{textContent:pretty(value)});
   const button=(label, handler)=>{
     const result=node('button',label);
@@ -66,6 +71,56 @@
     for(const id of ['modulePrice','moduleVolume','moduleEvidence'])$(id).replaceChildren();
   }
   const marketKey=row=>JSON.stringify([state.realm,state.league,row.item_id,row.quote_id]);
+  function selectedWatch() {
+    const quote = $('moduleCoin').value;
+    const expected = quote === 'C' ? 'CurrencyRerollRare' : 'CurrencyModValues';
+    const prefix = 'Metadata/Items/Currency/';
+    const result = [];
+    let total = 0;
+    for (const entry of watch) {
+      try {
+        const [realm, league, item, coin] = JSON.parse(entry);
+        if (realm !== state.realm || league !== state.league || coin !== prefix + expected ||
+            typeof item !== 'string' || !item.length || item.length > 300) continue;
+        total += encodeURIComponent(item).length + 12;
+        if (total > 3000 || result.length === 30) return {items:result, limited:true};
+        result.push(item);
+      } catch { /* Skip invalid local watch entries. */ }
+    }
+    return {items:result, limited:false};
+  }
+  const percent = value => value == null ? '未知' : fmt(value, 2) + '%';
+
+  function watchSummary(data) {
+    const root = $('moduleWatchRows');
+    const selected = selectedWatch();
+    const rows = (data.watch_rows || []).filter(row => watch.has(marketKey(row)))
+      .sort((left, right) => Math.abs(right.changes['4'] ?? 0) - Math.abs(left.changes['4'] ?? 0));
+    root.replaceChildren();
+    if (!rows.length) root.append(node('p', selected.items.length ? '此時段沒有可用的自選行情' : '尚未加入自選道具'));
+    else makeTable(root, ['道具', '1h 價變', '4h 價變', '24h 成交量變化', '相對量'],
+      rows.map(row => [button(row.item_id, () => marketDetail(row)), percent(row.changes['1']),
+        percent(row.changes['4']), percent(row.volume24_change), fmt(row.relative_volume)]));
+    if (selected.limited) root.append(node('p', '摘要顯示此聯盟及計價幣的前 30 筆自選，或以可讀取的長度為限。'));
+  }
+
+  async function loadHealth() {
+    if (!main.open || !$('moduleHealth').open || !state.realm) return;
+    const {realm, league} = state;
+    const root = $('moduleHealthRows');
+    try {
+      const data = await get('health');
+      if (realm !== state.realm || league !== state.league || !$('moduleHealth').open) return;
+      const feed = d.market_feed;
+      const market = {name:'本機公開市場', status:feed.status,
+        observed_at:feed.latest_hour, checked_at:feed.last_success_at};
+      makeTable(root, ['來源', '狀態', '資料時間', '最近記錄'], [market, ...data.rows].map(row => [
+        row.name, statusText[row.status] || row.status || '未知', time(row.observed_at), time(row.checked_at),
+      ]));
+    } catch (error) {
+      if (realm === state.realm && league === state.league) root.textContent = error.message;
+    }
+  }
   async function marketDetail(row) {
     const result=await get('history',{item:row.item_id,coin:row.quote});
     showDetail(row.item_id+' ／ '+row.quote);
@@ -76,6 +131,7 @@
   }
   function market(data) {
     describe(data);
+    watchSummary(data);
     if(data.coverage!=null)note.textContent+=' ｜ 涵蓋 '+data.coverage+' 個道具，包括未有直接報價的品項';
     if(data.leagues?.length&&data.status==='league_unavailable')note.textContent+=' ｜ 可用聯盟 '+data.leagues.join('、');
     const entries=data.rows.filter(row=>!$('moduleOnlyWatch').checked||watch.has(marketKey(row)));
@@ -84,8 +140,15 @@
         button(row.item_id,()=>marketDetail(row)),row.category,
         button(watch.has(marketKey(row))?'移除':'加入',()=>{
           const key=marketKey(row);
-          if(watch.has(key))watch.delete(key);else watch.add(key);
+          if(watch.has(key)) {
+            watch.delete(key);
+            data.watch_rows = (data.watch_rows || []).filter(item => marketKey(item) !== key);
+          } else {
+            watch.add(key);
+            data.watch_rows = [...data.watch_rows || [], row];
+          }
           localStorage.setItem(storageKey,JSON.stringify([...watch]));
+          if ($('moduleOnlyWatch').checked) return refresh();
           market(data);
         }),
         fmt(row.price,5),fmt(row.units),fmt(row.quote_units),
@@ -130,21 +193,65 @@
                               row.evidence,source(row.source_url,'證據')]),
     ]);
   }
+  let eventVersion = 0;
   async function eventDetail(entry) {
-    const data=await get('research',{event:entry.path});
-    if(!data.event)throw Error(statusText[data.status]||data.status);
-    const event=data.event;
-    showDetail(event.item_id+' ／ '+time(event.observed_at));
-    details.append(node('p',['GGG 成交均價 '+fmt(event.price,6),'單位 '+event.quote_id,
-      '品質 '+event.quality,'權重 '+event.weight_state,'原因 '+(event.hypothesis?.description||'未知，待研究')].join(' ｜ ')));
-    for(const candidate of event.hypotheses||[]) {
-      details.append(node('h4',candidate.kind),node('p',candidate.description),node('p',candidate.observe));
-      for(const ref of candidate.support||[])details.append(source(ref.url,ref.source_type),node('br',''));
+    const version = ++eventVersion, revision = state.read;
+    const current = () => version === eventVersion && revision === state.read && main.open;
+    const data = await get('research', {event:entry.path});
+    if (!current()) return;
+    if (!data.event) throw Error(statusText[data.status] || data.status);
+    const event = data.event, hypothesis = event.hypothesis;
+    showDetail(event.item_id);
+    const quote = event.quote_id.endsWith('/CurrencyModValues') ? 'D' : 'C';
+    details.append(
+      node('p', '4h 價變 ' + percent(event.changes_pct?.['4']) + ' ｜ 24h 價變 ' +
+        percent(event.changes_pct?.['24']) + ' ｜ 成交量 ' + fmt(event.units?.item) +
+        ' ｜ 相對量 ' + fmt(event.signal_inputs?.relative_volume)),
+      node('p', '可能原因 ' + (hypothesis?.description || '未知，待研究')),
+      node('p', '後續觀察 ' + (hypothesis?.observe || event.observations_next?.[0] || '未知')),
+      node('p', '證據強度 ' + (hypothesis?.confidence || '目前無充分證據') + ' ｜ 資料品質 ' + event.quality)
+    );
+
+    const more = document.createElement('details');
+    more.append(node('summary', '展開數據、證據與回測'));
+    more.append(node('p', 'GGG 成交均價 ' + fmt(event.price, 6) + ' ' + quote + ' ｜ 資料時段 ' +
+      time(event.observed_at) + ' ｜ 報告時間 ' + time(event.as_of) +
+      ' ｜ 基準 ' + pretty(event.baseline_window_hours) + ' 小時'));
+    if (event.conditions?.length) more.append(node('p', event.conditions.join('；')));
+    for (const candidate of event.hypotheses || (hypothesis ? [hypothesis] : [])) {
+      more.append(node('h4', candidate.kind), node('p', candidate.description), node('p', candidate.observe));
+      for (const ref of candidate.support || []) {
+        more.append(source(ref.url, ref.source_type + '／' + time(ref.observed_at)), node('br', ''));
+      }
+      for (const contrary of candidate.counter || []) more.append(node('p', '反證 ' + contrary));
     }
-    for(const text of event.counter_evidence||[])details.append(node('p',text));
-    for(const ref of event.source_refs||[])if(/^[0-9a-f]{40}$/.test(ref.source_commit)) {
-      details.append(source('https://github.com/t1542869-sys/poe-market/blob/'+ref.source_commit+'/'+ref.raw_path,'GGG 固定來源'),node('br',''));
+    for (const contrary of event.counter_evidence || []) more.append(node('p', '反證 ' + contrary));
+    for (const [kind, reason] of Object.entries(event.missing_sources || {})) {
+      if (reason != null) more.append(node('p', kind + ' 尚無符合範圍的證據'));
     }
+    for (const ref of event.source_refs || []) {
+      if (/^[0-9a-f]{40}$/.test(ref.source_commit) && /^market\/(poe1|poe2)\/[0-9]+\.json\.gz$/.test(ref.raw_path)) {
+        more.append(source('https://github.com/t1542869-sys/poe-market/blob/' + ref.source_commit + '/' + ref.raw_path,
+          'GGG 固定來源'), node('br', ''));
+      }
+    }
+    const backtest = node('p', '權重 ' + event.weight_state + ' ｜ ' +
+      Object.entries(event.forecasts || {}).map(([horizon, forecast]) => horizon + 'h ' + forecast.status).join('／'));
+    const outcomes = document.createElement('div');
+    more.append(backtest, outcomes);
+    more.addEventListener('toggle', async () => {
+      if (!more.open || outcomes.childNodes.length || !current()) return;
+      outcomes.textContent = '正在讀取已到期的觀測結果';
+      try {
+        const result = await get('research', {event:entry.path, outcomes:'1'});
+        if (current()) makeTable(outcomes, ['觀測期限', '結果狀態', '實際價變', '結算時間'],
+          result.outcomes.map(row => [row.horizon + 'h', statusText[row.status] || row.status,
+            percent(row.change), time(row.evaluated_at)]));
+      } catch (error) {
+        if (current()) outcomes.textContent = error.message;
+      }
+    });
+    details.append(more);
   }
   function research(data) {
     describe(data);
@@ -163,11 +270,15 @@
     $('moduleItem').hidden=true;
     $('modulePaging').hidden=true;
     $('moduleFilters').hidden=selected!=='market';
+    $('moduleWatch').hidden=selected!=='market';
     $('moduleEstimateFilter').hidden=true;
     $('moduleImport').hidden=!['adoption','radar'].includes(selected);
     const params={};
     if(selected==='market') {
       Object.assign(params,{coin:$('moduleCoin').value,search:$('moduleSearch').value,offset:state.offset});
+      const selected = selectedWatch();
+      if (selected.items.length) params.watch = JSON.stringify(selected.items);
+      if ($('moduleOnlyWatch').checked && !selected.limited) params.only_watch = '1';
       if($('moduleHour').value)params.hour=Date.parse($('moduleHour').value+'Z')/1000;
     }
     if(selected==='estimates'&&state.scope)Object.assign(params,{league_id:state.scope[1],category:state.scope[2]});
@@ -180,6 +291,7 @@
     if(state.realm===realm&&state.league===league)return;
     Object.assign(state,{realm,league,offset:0,scope:null});
     refresh();
+    loadHealth();
   };
   if(d?.realm)window.moduleContext(d.realm,d.league);
   $('moduleName').onchange=()=>{state.offset=0;refresh();};
@@ -187,9 +299,10 @@
   $('modulePrev').onclick=()=>{state.offset=Math.max(0,state.offset-50);refresh();};
   $('moduleNext').onclick=()=>{state.offset+=50;refresh();};
   $('moduleScope').onchange=()=>{state.scope=JSON.parse($('moduleScope').value);refresh();};
-  $('moduleOnlyWatch').onchange=refresh;
+  $('moduleOnlyWatch').onchange=()=>{state.offset=0;refresh();};
   $('moduleCoin').onchange=()=>{state.offset=0;refresh();};
-  main.addEventListener('toggle',()=>{if(main.open)refresh();else state.read++;});
+  main.addEventListener('toggle',()=>{if(main.open){refresh();loadHealth();}else state.read++;});
+  $('moduleHealth').addEventListener('toggle', loadHealth);
   $('moduleImportSave').onclick=async()=>{
     try {
       const file=$('moduleFile').files[0];

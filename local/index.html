@@ -11,12 +11,20 @@
     <button id="moduleLoad">讀取</button>
   </div>
   <p id="moduleStatus" class="muted" role="status"></p>
+  <details id="moduleHealth">
+    <summary>資料來源狀態</summary>
+    <div id="moduleHealthRows"></div>
+  </details>
   <div id="moduleFilters" hidden>
     <label>計價 <select id="moduleCoin"><option>C</option><option>D</option></select></label>
     <label>道具 ID <input id="moduleSearch"></label>
     <label>歷史整點（UTC） <input id="moduleHour" type="datetime-local" step="3600"></label>
     <label><input type="checkbox" id="moduleOnlyWatch">顯示自選</label>
   </div>
+  <details id="moduleWatch" hidden>
+    <summary>自選道具異動</summary>
+    <div id="moduleWatchRows"></div>
+  </details>
   <div id="moduleEstimateFilter" hidden><label>估價範圍 <select id="moduleScope"></select></label></div>
   <div id="moduleImport" hidden>
     <label>合法資料檔 <input id="moduleFile" type="file" accept=".json"></label>
@@ -35,6 +43,7 @@
 </section>
 <details id="profit"><summary>刷圖收益快照</summary><section>
   <p id="pContext" class="muted"></p>
+  <p id="pLatest" class="muted"></p>
   <p id="pMessage" role="status" class="warn"></p>
   <label>顯示時區 <input id="pZone" value="Asia/Taipei"></label>
   <button id="pSetZone">儲存時區</button>
@@ -63,14 +72,14 @@ D</textarea>
       <div id="pTabs"></div>
       <small>選擇自動讀取的倉庫頁後，每行需填「市場 ID | GGG 英文 baseType」。例如 C | Chaos Orb。未選倉庫頁可手動或匯入 CSV。讀取期間請避免在各頁之間移動道具。</small>
     </div>
-    <button id="pStart">開始刷圖</button>
+    <button id="pStart">開始統計</button>
   </div>
   <div id="pActive" hidden>
     <h3 id="pSession"></h3>
     <p id="pClock" aria-live="polite"></p>
     <button id="pPause">暫停</button>
     <button id="pResume">繼續</button>
-    <button id="pEnd">結束刷圖</button>
+    <button id="pEnd">略過末段並結束</button>
     <p id="pBoundaryHint" class="muted"></p>
     <div id="pFinishPanel" hidden>
       <p id="pFinishHint"></p>
@@ -92,6 +101,7 @@ D</textarea>
         <label>區間場數 <input id="pMaps" type="number" min="0" max="100000" value="0"></label>
         <label><input id="pReviewed" type="checkbox"> 已核對所有變動，沒有買賣或換幣</label>
         <button id="pAddFlow">新增移轉／耗材</button>
+        <button id="pReuseCosts" hidden>帶入上次耗材</button>
         <div id="pFlows"></div>
       </div>
       <button id="pSaveSnapshot">儲存快照</button>
@@ -105,8 +115,14 @@ D</textarea>
   <p id="pCoverage" class="muted"></p>
   <div id="pCurve"></div>
   <div class="scroll"><table id="pDaily"></table></div>
-  <h4>策略比較</h4>
-  <div class="scroll"><table id="pStrategies"></table></div>
+  <details id="pInsights">
+    <summary>策略比較與現價重估</summary>
+    <p class="muted">以當前可用的 GGG 成交價重估，沿用同一口徑的已核對數量與有效時間。假設產出及耗材速率相同。波動為完整場次的每小時收益標準差。</p>
+    <button id="pRefreshInsights">重新計算</button>
+    <p id="pInsightsStatus" role="status"></p>
+    <div class="scroll"><table id="pStrategies"></table></div>
+    <div id="pSources"></div>
+  </details>
   <h4>快照歷史</h4>
   <p id="pPageNote" class="muted"></p>
   <button id="pOlder" hidden>載入較早的快照</button>
