@@ -1,0 +1,31 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Build Radar</title>
+<style>body{max-width:1050px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#141e22;color:#e9eeef}article{padding:12px;border-bottom:1px solid #455}a{color:#b0decf}</style>
+<h1>Build Radar</h1><label>載入本機報告 <input id="file" type="file" accept=".json"></label><p id="state" role="status"></p>
+<section><h2>最近六小時的新影片</h2><p>僅展示原始觀看數。標題與連結供閱讀，影片內容待授權來源提供。</p><div id="videos"></div></section>
+<section><h2>攻略事件與證據</h2><p>來源與必要／選配標記來自合法提交的攻略。市場反應及因果關係仍須獨立驗證。</p><div id="guides"></div></section>
+<script>
+const el=id=>document.getElementById(id);
+const out=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
+const date=at=>at==null?'未知':new Date(at*1000).toISOString();
+el('file').onchange=async()=>{
+ try {
+  const f=el('file').files[0];if(f.size>2000000)throw Error('檔案超出大小限制');
+  const data=JSON.parse(await f.text());if(data.schema_version!==1||!Array.isArray(data.rows))throw Error('報告版本不符');
+  const videos=el('videos'),guides=el('guides');videos.replaceChildren();guides.replaceChildren();
+  for(const row of data.rows.slice(0,100)){
+   const a=out('a',row.title||row.build), href=new URL(row.source_url);if(href.protocol==='https:')a.href=href.href;
+   const item=out('article','');item.append(a);
+   const summary=row.source_type==='youtube_original'?
+    [row.realm,'原始觀看數 '+(row.original_views??'未知'),'發布 '+date(row.published_at),'取得 '+date(row.observed_at)]:
+    [row.realm,row.league,row.patch,'觀測 '+date(row.observed_at),row.evidence];
+   item.append(out('p',summary.join(' ｜ ')));
+   if(row.source_type==='authorized_guide'){
+    const list=out('ul','');for(const x of row.claims)list.append(out('li',[x.id,x.kind,x.role,x.variant,x.evidence].filter(Boolean).join(' ｜ ')));
+    item.append(list);guides.append(item);
+   }else if(row.source_type==='youtube_original')videos.append(item);
+  }
+  const states={not_configured:'未設定 API key 或尚未主動同步',ok:'已取得原始影片資料',limited:'已因配額或 API 限制延期',deferred:'尚未到下次可檢查時間',disabled:'未啟用頻道'};
+  el('state').textContent=states[data.status]||'已載入攻略資料';
+ }catch(e){el('state').textContent=e.message}
+};
+</script></html>

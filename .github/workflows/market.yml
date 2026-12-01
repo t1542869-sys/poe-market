@@ -3,6 +3,13 @@ on:
   schedule:
     - cron: '12 * * * *'
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - collector.py
+      - test_collector.py
+      - local/**
+      - .github/workflows/market.yml
   push:
     branches: [main]
     paths:
@@ -15,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: market-collector
+  group: ${{ github.event_name == 'pull_request' && format('market-test-pr-{0}', github.event.pull_request.number) || 'market-collector' }}
   cancel-in-progress: false
 
 jobs:
@@ -29,6 +36,8 @@ jobs:
       - name: Test local dashboard
         working-directory: local
         run: python3 -m unittest test_local
+      - name: Test profit reports
+        run: node local/test_profit_report.js
 
   collect:
     if: github.ref == 'refs/heads/main'

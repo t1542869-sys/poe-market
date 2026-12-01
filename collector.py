@@ -2,6 +2,7 @@
 
 import gzip
 import json
+import os
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -30,7 +31,7 @@ def save_manifest(path, state):
     atomic_write(path, (json.dumps(state, indent=2) + '\n').encode())
 
 
-def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=24):
+def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=24, execution=None):
     root.mkdir(parents=True, exist_ok=True)
     manifest = root / 'manifest.json'
     checked_at = int(time.time() if now is None else now)
@@ -39,6 +40,17 @@ def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=2
     if state['version'] != 1:
         raise ValueError('Unsupported manifest version')
 
+    if execution:
+        event, run_id = execution
+        record = dict(event=event,run_id=run_id,checked_at=checked_at)
+        if event == 'schedule':
+            expected = boundary + 12 * 60
+            if expected > checked_at:
+                expected -= HOUR
+            record['expected_slot_at'] = expected
+            record['slot_delay_seconds'] = checked_at - expected
+            state['last_scheduled_execution'] = record
+        state['last_execution'] = record
     realms = state['realms']
     for realm in REALMS:
         realms.setdefault(realm, {'first': boundary - 2 * HOUR, 'next': boundary - 2 * HOUR})
@@ -46,6 +58,8 @@ def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=2
     limited_until = state.get('retry_at', 0)
     if checked_at < limited_until:
         print(f'GGG requests paused until UTC timestamp {limited_until}')
+        if execution:
+            save_manifest(manifest,state)
         return ['GGG requests paused']
     state.pop('retry_at', None)
 
@@ -125,4 +139,7 @@ def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=2
 
 
 if __name__ == '__main__':
-    raise SystemExit(1 if collect() else 0)
+    event = os.environ.get('GITHUB_EVENT_NAME')
+    run = os.environ.get('GITHUB_RUN_ID')
+    execution = (event,run) if event in ('schedule','workflow_dispatch','push') and run and run.isdecimal() else None
+    raise SystemExit(1 if collect(execution=execution) else 0)
