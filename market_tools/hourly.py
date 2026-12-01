@@ -9,6 +9,8 @@ import statistics
 import tempfile
 import time
 
+from local.market_data import MARKET_LIMIT
+from local.safe_http import decompress_limited, read_limited
 HOUR = 3600
 VERSION = 1
 REALMS = ('poe1', 'poe2')
@@ -40,7 +42,8 @@ def read_hour(root, realm, hour):
     path = root / realm / f'{hour}.json.gz'
     if not path.exists():
         return None
-    data = json.loads(gzip.decompress(path.read_bytes()))
+    with path.open('rb') as stream:
+        data = json.loads(decompress_limited(read_limited(stream, MARKET_LIMIT), MARKET_LIMIT))
     if data['next_change_id'] != hour + HOUR:
         raise ValueError(f'錯誤的時段游標 {path}')
     pairs = {}

@@ -1,4 +1,7 @@
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Build Radar</title>
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1mmMm+QcE6JkNw1XJ2/k1wWZ55EVpMviAlJ1tpV1aWA='; style-src 'sha256-YUi6ywFhOql3doTLwAt1NioTajW0EBUnBUSesfccZMQ='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Build Radar</title>
 <style>body{max-width:1050px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#141e22;color:#e9eeef}article{padding:12px;border-bottom:1px solid #455}a{color:#b0decf}</style>
 <h1>Build Radar</h1><label>載入本機報告 <input id="file" type="file" accept=".json"></label><p id="state" role="status"></p>
 <section><h2>最近六小時的新影片</h2><p>僅展示原始觀看數。標題與連結供閱讀，影片內容待授權來源提供。</p><div id="videos"></div></section>
@@ -13,7 +16,8 @@ el('file').onchange=async()=>{
   const data=JSON.parse(await f.text());if(data.schema_version!==1||!Array.isArray(data.rows))throw Error('報告版本不符');
   const videos=el('videos'),guides=el('guides');videos.replaceChildren();guides.replaceChildren();
   for(const row of data.rows.slice(0,100)){
-   const a=out('a',row.title||row.build), href=new URL(row.source_url);if(href.protocol==='https:')a.href=href.href;
+   const a=out('a',row.title||row.build);
+   try{const url=new URL(row.source_url);if(url.protocol==='https:'&&!url.username&&!url.password)a.href=url.href;}catch{}
    const item=out('article','');item.append(a);
    const summary=row.source_type==='youtube_original'?
     [row.realm,'原始觀看數 '+(row.original_views??'未知'),'發布 '+date(row.published_at),'取得 '+date(row.observed_at)]:

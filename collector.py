@@ -9,9 +9,10 @@ from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError
 
 from local.market_data import (
-    BLOCKED_CODES, HOUR, REALMS, MissingHour, cursor, fetch_hour,
+    BLOCKED_CODES, HOUR, MARKET_LIMIT, REALMS, MissingHour, cursor, fetch_hour,
     hour_status, normalize_hour, retry_after,
 )
+from local.safe_http import decompress_limited, read_limited
 
 ROOT = Path(__file__).resolve().parent / 'market'
 
@@ -82,8 +83,8 @@ def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=2
                 path = folder / f'{hour}.json.gz'
                 recover = path.is_file()
                 if recover:
-                    with gzip.open(path, 'rt', encoding='utf-8') as file:
-                        data = json.load(file)
+                    with path.open('rb') as file:
+                        data = json.loads(decompress_limited(read_limited(file, MARKET_LIMIT), MARKET_LIMIT))
                 else:
                     data = fetch(realm, hour)
                     pause(1)

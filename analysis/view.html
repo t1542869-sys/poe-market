@@ -1,4 +1,7 @@
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5acOBYCrE3stbyksQY+wkofbg4KNjNV7udzoITMhTx4='; style-src 'sha256-IwGal4d9P6v6jKwT3GlrLNfSdlZ9fmVn///X5slPPbc='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PoE 供需研究報告</title><style>body{max-width:1060px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#151e22;color:#e8eded}button,input{font:inherit;padding:6px;margin:4px}li{margin:8px 0}a{color:#9de2d0}pre{white-space:pre-wrap;background:#26343a;padding:12px}label{display:block}</style>
 <h1>PoE 供需研究報告</h1>
 <label>載入 analysis 資料夾 <input type="file" id="folder" webkitdirectory multiple></label>
@@ -25,7 +28,8 @@ async function detail(path){
  const nodes=[];
  for(const ref of row.source_refs){
   const note=make('p','資料來源 '+ref.raw_path+' ｜ '+utc(ref.observed_at));
-  if(/^[0-9a-f]{7,40}$/.test(ref.source_commit)){const a=make('a','查看固定版本');
+  if(/^[0-9a-f]{40}$/.test(ref.source_commit) && /^market\/(poe1|poe2)\/[0-9]{1,12}\.json\.gz$/.test(ref.raw_path)){
+   const a=make('a','查看固定版本');
    a.href='https://github.com/t1542869-sys/poe-market/blob/'+ref.source_commit+'/'+ref.raw_path;note.append(' ',a);}
   nodes.push(note);
  }

@@ -1,15 +1,18 @@
 """Local read-only PoE market analytics. Python 3.10+, no dependencies."""
-import json, sqlite3, time, threading, urllib.request, urllib.parse, math, gzip, re, csv, io, sys, webbrowser, secrets
+import json, sqlite3, time, threading, urllib.request, urllib.parse, math, os, re, csv, io, sys, webbrowser, secrets
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths
+    from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
     import profit
     import public_cache
     import stash_oauth
+    import storage_paths
+    from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
 if (ROOT.parent/'integration'/'dashboard.py').is_file():
@@ -25,6 +28,14 @@ PROFIT_STATE = threading.Lock()
 REPORT_LOCK = threading.Lock()
 STATUS={}
 GITHUB_MANIFESTS = {}
+ASSETS = {
+    '/': ('index.html', 'text/html'),
+    '/dashboard.css': ('dashboard.css', 'text/css'),
+    **{f'/{name}.js': (f'{name}.js', 'text/javascript')
+       for name in ('dashboard', 'profit', 'profit_report', 'modules')},
+}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 HOUR = market_data.HOUR
 DIRECT_SOURCE = 'GGG Currency Exchange'
 STATUS_LABELS = {
@@ -53,6 +64,9 @@ def init():
         CREATE TABLE IF NOT EXISTS builds(realm TEXT,league TEXT,day TEXT,build TEXT,item TEXT,affix TEXT,players INTEGER,sample INTEGER,PRIMARY KEY(realm,league,day,build,item,affix));
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);''')
         if 'material' not in [r[1] for r in c.execute('PRAGMA table_info(builds)')]:c.execute("ALTER TABLE builds ADD COLUMN material TEXT DEFAULT ''")
+        c.execute('PRAGMA main.secure_delete=ON')
+        c.execute("DELETE FROM config WHERE key='stash_client_id'")
+        c.commit()
         profit.migrate(c, int(time.time()))
         public_cache.migrate(c, DB)
         profit.recover(c)
@@ -65,6 +79,7 @@ def save(k,v):
     with db() as c:c.execute('INSERT OR REPLACE INTO config VALUES(?,?)',(k,str(v)))
 
 STASH = stash_oauth.StashOAuth(
+    client_id=os.environ.get('POE_OAUTH_CLIENT_ID', ''),
     cooldown=lambda: int(config('stash_retry_at', 0)),
     set_cooldown=lambda deadline: save('stash_retry_at', deadline),
 )
@@ -167,6 +182,9 @@ def fetch(realm):
 
 
 def github_json(repo, path, compressed=False):
+    if (not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', repo) or repo.endswith(('/.', '/..'))
+            or not re.fullmatch(r'market/(?:manifest\.json|(?:poe1|poe2)/[0-9]{1,12}\.json\.gz)', path)):
+        raise ValueError('雲端市場位置不在允許範圍')
     url = f'https://raw.githubusercontent.com/{repo}/main/{path}'
     headers = {'User-Agent': market_data.USER_AGENT}
     cached = GITHUB_MANIFESTS.get(repo) if path == 'market/manifest.json' else None
@@ -175,20 +193,15 @@ def github_json(repo, path, compressed=False):
     req = urllib.request.Request(url, headers=headers)
     limit = 32_000_000
     try:
-        with urllib.request.urlopen(req, timeout=35) as response:
-            raw = response.read(limit + 1)
+        with open_https(req, 'raw.githubusercontent.com', timeout=35) as response:
+            raw = read_limited(response, limit)
             etag = response.headers.get('ETag')
     except urllib.error.HTTPError as error:
         if error.code == 304 and cached:
             return cached[1]
         raise
-    if len(raw) > limit:
-        raise ValueError('雲端檔案超出大小限制')
     if compressed:
-        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as file:
-            raw = file.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError('解壓縮後的雲端檔案超出大小限制')
+        raw = decompress_limited(raw, limit)
     data = json.loads(raw)
     if path == 'market/manifest.json' and etag:
         if len(GITHUB_MANIFESTS) >= 4 and repo not in GITHUB_MANIFESTS:
@@ -398,10 +411,15 @@ def clock_worker():
 def try_automatic():
     with db() as c:
         candidate = profit.automatic_candidate(c, int(time.time()))
-    if candidate is None or not STASH.status()['connected']:
+    if candidate is None:
+        return
+    epoch = STASH.connected_epoch()
+    if epoch is None:
         return
     session, previous = candidate
     realm, league, sid = (session[name] for name in ('realm', 'league', 'id'))
+    if realm != 'poe1':
+        return
     try:
         def still_active():
             with db() as c:
@@ -409,9 +427,11 @@ def try_automatic():
                 return row['state'] == 'running' and row['revision'] == session['revision']
 
         counts = STASH.counts(realm, league, json.loads(session['tabs']),
-                              json.loads(session['items']), still_active)
+                              json.loads(session['items']), still_active, epoch=epoch)
         values = {item: {'quantity': qty} for item, qty in counts.items()}
-        with db() as c:
+        with STASH.lock, db() as c:
+            if STASH.connected_epoch() != epoch:
+                return
             key = f'auto-{session["phase"]}-{previous}'
             profit.snapshot(c, realm, league, sid, key, {'values': values},
                             int(time.time()), 'auto', due_from=previous, revision=session['revision'])
@@ -438,8 +458,10 @@ def profit_action(action, realm, league, a):
         save('profit_timezone', zone)
         return {}
     if action == 'oauth_begin':
-        return {'url': STASH.begin(realm, a['client_id'])}
+        return {'url': STASH.begin(realm)}
     if action == 'oauth_logout':
+        if realm != 'poe1':
+            raise ValueError('PoE2 請使用手動／CSV 快照')
         STASH.logout()
         return {}
     if action == 'stash_tabs':
@@ -469,21 +491,45 @@ def profit_action(action, realm, league, a):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(15)
+        super().setup()
+
     def valid_host(self):
         port = self.server.server_port
-        return self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+        hosts = self.headers.get_all('Host', [])
+        return len(hosts) == 1 and hosts[0] in (f'127.0.0.1:{port}', f'localhost:{port}')
+
+    def same_origin(self, require_origin=False):
+        origins = self.headers.get_all('Origin', [])
+        return ((origins == ['http://' + self.headers['Host']] or not origins and not require_origin)
+                and self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin'))
 
     def log_request(self, code='-', size='-'):
-        # The OAuth authorization code and private query parameters stay out of logs.
-        self.log_message('%s %s %s', self.command, self.path.partition('?')[0], code)
+        path = getattr(self, 'path', '').partition('?')[0]
+        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules')
+        method = self.command if self.command in ('GET', 'POST') else '-'
+        self.log_message('%s %s %s', method, path if path in known else '[local]', code)
 
-    def send_local(self, code, content_type, content):
+    def log_error(self, *args):
+        self.log_message('HTTP request error')
+
+    def send_error(self, code, message=None, explain=None):
+        self.reply({'error': 'HTTP 請求無效'}, code)
+
+    def send_local(self, code, content_type, content, location=None):
         self.send_response(code)
         self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(content)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Security-Policy', CSP)
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-DNS-Prefetch-Control', 'off')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        if location is not None:
+            self.send_header('Location', location)
         self.end_headers()
         self.wfile.write(content)
 
@@ -494,26 +540,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid_host():
             return self.reply({'error': '本機來源無效'}, 403)
-        url = urllib.parse.urlsplit(self.path)
-        query = urllib.parse.parse_qs(url.query)
+        try:
+            if not self.path.startswith('/') or self.path.startswith('//') or len(self.path) > 8192:
+                raise ValueError
+            url = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(url.query, max_num_fields=24)
+        except ValueError:
+            return self.reply({'error': '本機網址無效'}, 400)
         if url.path == '/oauth/callback':
+            if (self.headers['Host'] != urllib.parse.urlsplit(stash_oauth.REDIRECT).netloc
+                    or self.headers.get('Sec-Fetch-Mode') not in (None, 'navigate')
+                    or self.headers.get('Sec-Fetch-Dest') not in (None, 'document')
+                    or self.headers.get_all('Origin', []) not in ([], ['https://www.pathofexile.com'])):
+                return self.reply({'error': '授權回呼來源無效'}, 403)
             try:
-                STASH.callback(query.get('state', [''])[0], query.get('code', [''])[0])
-                self.send_response(303)
-                self.send_header('Location', '/#profit')
-                self.send_header('Referrer-Policy', 'no-referrer')
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
+                if len(query.get('state', [])) != 1 or len(query.get('code', [])) > 1:
+                    raise stash_oauth.StashError('授權回呼參數無效')
+                STASH.callback(query['state'][0], '' if 'error' in query else query.get('code', [''])[0])
+                self.send_local(303, 'text/plain; charset=utf-8', b'', location='/#profit')
             except stash_oauth.StashError as error:
                 self.reply({'error': str(error)}, 400)
             return
-        origin = self.headers.get('Origin')
-        if (origin and origin != 'http://' + self.headers['Host']
-                or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+        if not self.same_origin():
             return self.reply({'error': '本機來源無效'}, 403)
-        if url.path in ('/', '/profit.js', '/profit_report.js', '/modules.js'):
-            file = 'index.html' if url.path == '/' else url.path[1:]
-            kind = 'text/html' if url.path == '/' else 'text/javascript'
+        if url.path in ASSETS:
+            file, kind = ASSETS[url.path]
             return self.send_local(200, kind + '; charset=utf-8', (ROOT/file).read_bytes())
         realm = query.get('realm', ['poe1'])[0]
         league = query.get('league', [''])[0].strip()
@@ -543,7 +594,8 @@ class Handler(BaseHTTPRequestHandler):
                                          before_trade=profit.integer(query.get('before_trade', ['0'])[0]),
                                          limit=100)
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
-                                       stash=STASH.status(), oauth_client=config('stash_client_id')))
+                                       stash=STASH.status() if realm == 'poe1' else
+                                       dict(configured=False, connected=False, retry_at=0)))
             if url.path == '/profit/snapshot':
                 with db() as c:
                     result = profit.detail(c, realm, league, profit.integer(query.get('sid', [''])[0], 1),
@@ -555,12 +607,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         csrf = self.headers.get('X-CSRF-Token', '')
-        if (not self.valid_host() or self.headers.get('Origin') != 'http://' + self.headers['Host']
+        if (not self.valid_host() or not self.same_origin(require_origin=True)
                 or not csrf.isascii() or not secrets.compare_digest(csrf, CSRF)):
             return self.reply({'error': '本機來源或 CSRF 驗證失敗，請重新整理頁面'}, 403)
         try:
-            n=int(self.headers.get('Content-Length','0'))
-            if not 0 < n <= 2_000_000:raise ValueError('資料大小無效')
+            lengths = self.headers.get_all('Content-Length', [])
+            if self.headers.get('Transfer-Encoding') or self.headers.get_content_type() != 'application/json':
+                return self.reply({'error': '只接受本機 JSON 資料'}, 415)
+            if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,7}', lengths[0]):
+                return self.reply({'error': '資料大小無效'}, 400)
+            n = int(lengths[0])
+            if not 0 < n <= 2_000_000:
+                return self.reply({'error': '資料大小無效'}, 413)
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
             if self.path == '/modules/import' and dashboard is not None:
@@ -590,8 +648,6 @@ class Handler(BaseHTTPRequestHandler):
                 result = profit_action(action, realm, league, a)
                 if action in ('start', 'pause', 'resume', 'end') or action == 'snapshot' and a.get('finish'):
                     refresh_profit_activity()
-                if action == 'oauth_begin':
-                    save('stash_client_id', a['client_id'])
                 return self.reply(dict(result, ok=True))
             if self.path=='/enable':
                 save('enabled_'+realm,'1' if a['enabled'] else '0')
@@ -600,7 +656,9 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=update,args=(realm,),daemon=True).start()
             elif self.path=='/cloud':
                 repo=a.get('repo','').strip()
-                if repo and not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo):raise ValueError('格式為 GitHub 帳號/儲存庫名稱')
+                if repo and (not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+',repo)
+                             or repo.endswith(('/.', '/..'))):
+                    raise ValueError('格式為 GitHub 帳號/儲存庫名稱')
                 save('cloud_repo',repo)
                 if repo:
                     for r in ('poe1','poe2'):save('enabled_'+r,'1')
@@ -628,6 +686,12 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=='__main__':
     server = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
+    os.umask(0o077)
+    try:
+        DB = storage_paths.relocate_database(DB, storage_paths.private_root())
+    except (OSError, ValueError, sqlite3.Error):
+        server.server_close()
+        raise SystemExit('私人資料夾或舊資料庫無法安全搬移。請關閉舊版並確認備份及權限。') from None
     init()
     for background in (worker, clock_worker, stash_worker):
         threading.Thread(target=background, daemon=True).start()

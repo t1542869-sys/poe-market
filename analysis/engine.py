@@ -1,6 +1,5 @@
 """Deterministic public supply/demand research. No model service is called."""
 import argparse
-import gzip
 import hashlib
 import json
 import math
@@ -10,6 +9,8 @@ import tempfile
 import time
 
 from analysis.knowledge import explain, permitted
+from local.market_data import MARKET_LIMIT
+from local.safe_http import decompress_limited, read_limited
 
 VERSION = 1
 MODEL = 'market-evidence-v2'
@@ -51,8 +52,9 @@ def load_hour(root, realm, hour, commit):
     path = root / realm / f'{hour}.json.gz'
     if not path.is_file():
         return None
-    raw = path.read_bytes()
-    data = json.loads(gzip.decompress(raw))
+    with path.open('rb') as stream:
+        raw = read_limited(stream, MARKET_LIMIT)
+    data = json.loads(decompress_limited(raw, MARKET_LIMIT))
     if data['next_change_id'] != hour + HOUR:
         raise ValueError('market cursor mismatch')
     pairs = {}

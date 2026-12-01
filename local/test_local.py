@@ -1,12 +1,17 @@
 import base64
 import email.message
+import gzip
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 import urllib.error
+import urllib.request
+import urllib.response
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -15,7 +20,9 @@ from unittest.mock import patch
 import app
 import profit
 import public_cache
+import safe_http
 import stash_oauth
+import storage_paths
 class Tests(unittest.TestCase):
     def test_data(self):
         with tempfile.TemporaryDirectory() as t,patch.object(app,'DB',Path(t)/'db.sqlite'):
@@ -241,8 +248,8 @@ class ProfitTests(unittest.TestCase):
     def test_profit_poll_only_fetches_stash_for_active_due_session(self):
         calls = []
         adapter = SimpleNamespace(
-            status=lambda: {'connected': True}, blocked_until=lambda: 0,
-            counts=lambda *args: (calls.append(args) or {'loot': 2}),
+            connected_epoch=lambda: 1, blocked_until=lambda: 0, lock=threading.RLock(),
+            counts=lambda *args, **kwargs: (calls.append(args) or {'loot': 2}),
         )
         with patch.object(app, 'STASH', adapter), patch.object(app.time, 'time', side_effect=lambda: self.now):
             app.try_automatic()
@@ -578,10 +585,10 @@ class ProfitTests(unittest.TestCase):
     def test_automatic_failure_creates_no_snapshot(self):
         sid = self.start(tabs=['aaaaaaaaaa'], items='loot | Known Orb')
         adapter = SimpleNamespace(
-            status=lambda: {'connected': True}, blocked_until=lambda: self.now + 120,
+            connected_epoch=lambda: 1, blocked_until=lambda: self.now + 120, lock=threading.RLock(),
         )
 
-        def offline(*_):
+        def offline(*args, **kwargs):
             raise stash_oauth.StashError('一個頁面讀取失敗')
 
         adapter.counts = offline
@@ -590,7 +597,7 @@ class ProfitTests(unittest.TestCase):
             self.assertEqual(profit.view(self.db, 'poe1', 'League')['history'], [])
             self.assertEqual(profit.session_row(self.db, sid, 'poe1', 'League')['retry_at'], NOW + 120)
             self.tick(120)
-            adapter.counts = lambda *_: {'loot': 0}
+            adapter.counts = lambda *args, **kwargs: {'loot': 0}
             app.try_automatic()
         history = profit.view(self.db, 'poe1', 'League')['history']
         self.assertEqual(len(history), 1)
@@ -604,18 +611,20 @@ class OAuthTests(unittest.TestCase):
         self.calls = []
         self.next_response = None
 
-        def request(url, fields=None, token=None):
+        def request(url, *, client_id, fields=None, token=None):
             self.calls.append((url, fields, token))
             if fields:
-                return {'access_token': 'test-bearer', 'expires_in': 3600, 'token_type': 'bearer'}, {}
+                return {'access_token': 'test-bearer', 'expires_in': 3600, 'token_type': 'bearer',
+                        'scope': 'account:stashes'}, {}
             if isinstance(self.next_response, Exception):
                 raise self.next_response
             return self.next_response, {}
 
-        self.adapter = stash_oauth.StashOAuth(request=request, clock=lambda: self.now)
+        self.adapter = stash_oauth.StashOAuth(request=request, clock=lambda: self.now,
+                                               client_id='registered-client')
 
     def begin(self):
-        return parse_qs(urlsplit(self.adapter.begin('poe1', 'registered-client')).query)
+        return parse_qs(urlsplit(self.adapter.begin('poe1')).query)
 
     def authorize(self):
         args = self.begin()
@@ -643,11 +652,52 @@ class OAuthTests(unittest.TestCase):
 
     def test_unsupported_realm_never_requests_inventory(self):
         with self.assertRaisesRegex(ValueError, 'PoE2'):
-            self.adapter.begin('poe2', 'client')
+            self.adapter.begin('poe2')
         self.authorize()
         with self.assertRaisesRegex(ValueError, 'PoE2'):
             self.adapter.list_tabs('poe2', 'League')
         self.assertEqual(len(self.calls), 1)
+
+    def test_unconfigured_expired_or_broad_scope_remains_disconnected(self):
+        with self.assertRaisesRegex(ValueError, '核准'):
+            stash_oauth.StashOAuth(request=self.adapter.request).begin('poe1')
+        state = self.begin()['state'][0]
+        self.now += 300
+        with self.assertRaisesRegex(ValueError, '逾時'):
+            self.adapter.callback(state, 'expired')
+        self.assertEqual(self.calls, [])
+        self.adapter.request = lambda *args, **kwargs: (
+            dict(access_token='mock', token_type='bearer', scope='account:stashes account:profile',
+                 expires_in=3600), {})
+        with self.assertRaisesRegex(ValueError, '有效'):
+            self.authorize()
+        self.assertIsNone(self.adapter.connected_epoch())
+
+    def test_logout_discards_in_flight_read_and_stops_next_page(self):
+        self.authorize()
+        request_started, finish_request = threading.Event(), threading.Event()
+        requests = []
+
+        def reading(url, **kwargs):
+            requests.append(url)
+            request_started.set()
+            if not finish_request.wait(3):
+                raise AssertionError('logout did not release the credential lock')
+            return {'stash': {'id': 'aaaaaaaaaa', 'items': []}}, {}
+
+        self.adapter.request = reading
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(self.adapter.counts, 'poe1', 'League', ['aaaaaaaaaa', 'bbbbbbbbbb'],
+                                 {CHAOS: 'Chaos Orb'})
+            try:
+                self.assertTrue(request_started.wait(2))
+                pool.submit(self.adapter.logout).result(timeout=2)
+                self.assertFalse(self.adapter.status()['connected'])
+            finally:
+                finish_request.set()
+            with self.assertRaisesRegex(ValueError, '取消'):
+                future.result(timeout=2)
+        self.assertEqual(len(requests), 1)
 
     def test_stash_selected_child_stack_and_confirmed_zero(self):
         self.authorize()
@@ -701,11 +751,43 @@ class OAuthTests(unittest.TestCase):
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_relocates_legacy_records_cache_and_backup_outside_worktree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            worktree = root / 'checkout'
+            worktree.mkdir()
+            (worktree / '.git').write_text('gitdir: fixture')
+            legacy = worktree / 'analytics.sqlite3'
+            paths = [legacy, public_cache.path_for(legacy), public_cache.backup_path(legacy)]
+            for path in paths:
+                with sqlite3.connect(path) as c:
+                    c.executescript("CREATE TABLE fixture(value); INSERT INTO fixture VALUES ('synthetic');")
+                c.close()
+            with patch.dict(os.environ, {'POE_PRIVATE_ROOT': str(worktree / 'data')}):
+                with self.assertRaisesRegex(ValueError, 'Git'):
+                    storage_paths.private_root()
+            private = root / 'data'
+            target = storage_paths.relocate_database(legacy, private)
+            self.assertEqual(storage_paths.relocate_database(legacy, private), target)
+            for path in paths:
+                self.assertFalse(path.exists())
+                moved = private / path.name
+                with sqlite3.connect(moved) as c:
+                    self.assertEqual(c.execute('SELECT value FROM fixture').fetchone(), ('synthetic',))
+                c.close()
+                if os.name == 'posix':
+                    self.assertEqual(moved.stat().st_mode & 0o777, 0o600)
+            if os.name == 'posix':
+                self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+
     def handler(self, host='127.0.0.1:8765', origin=None, token=None):
         handler = app.Handler.__new__(app.Handler)
         handler.server = SimpleNamespace(server_port=8765)
         body = b'{"realm":"poe1","league":"League"}'
-        handler.headers = {'Host': host, 'Content-Length': str(len(body))}
+        handler.headers = email.message.Message()
+        handler.headers['Host'] = host
+        handler.headers['Content-Length'] = str(len(body))
+        handler.headers['Content-Type'] = 'application/json'
         if origin is not None:
             handler.headers['Origin'] = origin
         if token is not None:
@@ -741,6 +823,158 @@ class PrivacyTests(unittest.TestCase):
         handler.log_message = lambda fmt, *args: messages.append(fmt % args)
         handler.log_request(303)
         self.assertEqual(messages, ['GET /oauth/callback 303'])
+
+    def test_cross_site_get_and_callback_subresource_are_rejected(self):
+        handler, replies = self.handler()
+        handler.headers['Sec-Fetch-Site'] = 'cross-site'
+        handler.path = '/profit?realm=poe1'
+        handler.do_GET()
+        self.assertEqual(replies, [403])
+        handler.path = '/oauth/callback?state=fixture&code=fixture'
+        handler.headers['Sec-Fetch-Mode'] = 'no-cors'
+        handler.headers['Sec-Fetch-Dest'] = 'image'
+        with patch.object(app.STASH, 'callback') as callback:
+            handler.do_GET()
+        callback.assert_not_called()
+        self.assertEqual(replies, [403, 403])
+
+    def test_oauth_callback_allows_registered_top_level_return(self):
+        handler, replies = self.handler()
+        handler.headers['Sec-Fetch-Site'] = 'cross-site'
+        handler.headers['Sec-Fetch-Mode'] = 'navigate'
+        handler.headers['Sec-Fetch-Dest'] = 'document'
+        handler.path = '/oauth/callback?state=fixture&code=fixture&state=duplicate'
+        handler.send_local = lambda code, kind, content, location=None: replies.append((code, location))
+        with patch.object(app.STASH, 'callback') as callback:
+            handler.do_GET()
+            callback.assert_not_called()
+            handler.path = '/oauth/callback?state=fixture&code=fixture'
+            handler.do_GET()
+            callback.assert_called_once_with('fixture', 'fixture')
+        self.assertEqual(replies, [400, (303, '/#profit')])
+
+    def test_http_response_security_policy_and_post_limits(self):
+        handler, replies = self.handler(origin='http://127.0.0.1:8765', token=app.CSRF)
+        handler.headers.replace_header('Content-Length', '2000001')
+        handler.do_POST()
+        self.assertEqual(replies, [413])
+        handler.headers.replace_header('Content-Type', 'text/plain')
+        handler.do_POST()
+        self.assertEqual(replies, [413, 415])
+        headers = {}
+        handler.send_response = lambda code: None
+        handler.send_header = headers.__setitem__
+        handler.end_headers = lambda: None
+        handler.wfile = io.BytesIO()
+        handler.send_local(200, 'text/html; charset=utf-8', b'')
+        self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
+        self.assertNotIn('unsafe-inline', headers['Content-Security-Policy'])
+        self.assertEqual(headers['Cross-Origin-Resource-Policy'], 'same-origin')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+
+    def test_outbound_rejects_unapproved_host_redirect_and_large_body(self):
+        calls = []
+        real_build = urllib.request.build_opener
+
+        class SyntheticHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                calls.append((request.get_method(), request.full_url))
+                headers = email.message.Message()
+                headers['Location'] = 'https://outside.invalid/'
+                response = urllib.response.addinfourl(io.BytesIO(b''), headers, request.full_url, 302)
+                response.msg = 'Found'
+                return response
+
+        with patch.object(safe_http, 'build_opener',
+                          side_effect=lambda *handlers: real_build(*handlers, SyntheticHTTPS())):
+            with self.assertRaises(ValueError):
+                safe_http.open_https(urllib.request.Request('https://outside.invalid/'),
+                                     'api.pathofexile.com', timeout=1)
+            with self.assertRaises(urllib.error.HTTPError) as redirect:
+                safe_http.open_https(urllib.request.Request('https://api.pathofexile.com/'),
+                                     'api.pathofexile.com', timeout=1, private=True)
+            self.assertEqual(redirect.exception.code, 302)
+            redirect.exception.close()
+        self.assertEqual(calls, [('GET', 'https://api.pathofexile.com/')])
+        with self.assertRaises(ValueError):
+            safe_http.read_limited(io.BytesIO(b'12345'), 4)
+        with self.assertRaises(ValueError):
+            safe_http.decompress_limited(gzip.compress(b'12345'), 4)
+
+    def test_private_automatic_snapshot_never_enters_public_network_or_cache(self):
+        requests = []
+        mock_token, mock_refresh, mock_item_id = 'test-access', 'test-refresh', 'synthetic-private-row'
+        strategy = 'synthetic-local-profit'
+        public_manifest = {'version': 1, 'realms': {}}
+
+        def recorded_https(_handler, request):
+            requests.append(request)
+            url = urlsplit(request.full_url)
+            if url.netloc == 'www.pathofexile.com' and url.path == '/oauth/token':
+                body = dict(access_token=mock_token, refresh_token=mock_refresh, scope='account:stashes',
+                            token_type='bearer', expires_in=3600)
+            elif url.netloc == 'api.pathofexile.com' and url.path == '/stash/League/aaaaaaaaaa':
+                body = dict(stash=dict(id='aaaaaaaaaa', items=[
+                    dict(id=mock_item_id, baseType='Synthetic Orb', stackSize=17)]))
+            elif url.netloc == 'raw.githubusercontent.com' and url.path.endswith('/market/manifest.json'):
+                body = public_manifest
+            else:
+                self.fail('unexpected outbound destination')
+            response = urllib.response.addinfourl(io.BytesIO(json.dumps(body).encode()),
+                                                  email.message.Message(), request.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+        with (tempfile.TemporaryDirectory() as temp,
+              patch.object(app, 'DB', Path(temp) / 'private.sqlite3'),
+              patch.object(app.time, 'time', return_value=NOW),
+              patch.object(urllib.request.HTTPSHandler, 'https_open', recorded_https)):
+            app.init()
+            adapter = stash_oauth.StashOAuth(client_id='fixture-client', clock=lambda: NOW)
+            with patch.object(app, 'STASH', adapter):
+                app.try_automatic()
+                manual = app.profit_action('start', 'poe2', 'League',
+                                           session_form(strategy=strategy))['session_id']
+                app.profit_action('snapshot', 'poe2', 'League',
+                                  dict(session_id=manual, key='csv', csv='item,quantity,price\nloot,4,1'))
+                app.try_automatic()
+                self.assertEqual(requests, [])
+                app.profit_action('end', 'poe2', 'League', dict(session_id=manual, discard=True))
+                consent = parse_qs(urlsplit(app.profit_action('oauth_begin', 'poe1', 'League', {})['url']).query)
+                adapter.callback(consent['state'][0], 'synthetic-code')
+                app.try_automatic()
+                self.assertEqual(len(requests), 1)
+                auto = app.profit_action('start', 'poe1', 'League',
+                                         session_form(strategy=strategy, items='loot | Synthetic Orb',
+                                                      tabs=['aaaaaaaaaa']))['session_id']
+                app.try_automatic()
+                self.assertEqual(len(requests), 2)
+                app.profit_action('oauth_logout', 'poe1', 'League', {})
+                app.try_automatic()
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(app.github_json('fixture/public', 'market/manifest.json'), public_manifest)
+                self.assertEqual(len(requests), 3)
+            with app.db() as c:
+                self.assertEqual(profit.detail(c, 'poe1', 'League', auto,
+                                              profit.preceding(c, auto)['id'])['items']['loot']['units'], 17)
+                self.assertEqual(profit.detail(c, 'poe2', 'League', manual,
+                                              profit.preceding(c, manual)['id'])['items']['loot']['units'], 4)
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0], 0)
+                private_dump = '\n'.join(c.iterdump())
+                self.assertIn(strategy, private_dump)
+                for confidential in (mock_token, mock_refresh, mock_item_id):
+                    self.assertNotIn(confidential, private_dump)
+        self.assertEqual([req.get_method() for req in requests], ['POST', 'GET', 'GET'])
+        self.assertEqual(requests[1].get_header('Authorization'), 'Bearer ' + mock_token)
+        self.assertTrue(requests[0].get_header('User-agent').startswith('OAuth fixture-client/'))
+        self.assertIsNone(requests[0].get_header('Authorization'))
+        self.assertIsNone(requests[2].get_header('Authorization'))
+        self.assertIsNone(requests[2].data)
+        for request in requests:
+            wire = repr((request.full_url, request.data, request.header_items()))
+            self.assertNotIn(strategy, wire)
+            self.assertNotIn(mock_refresh, wire)
+            self.assertNotIn(mock_item_id, wire)
 
 
 if __name__ == '__main__':

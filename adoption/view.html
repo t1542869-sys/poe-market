@@ -1,8 +1,11 @@
-<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>玩家流派採用率</title><style>body{max-width:1200px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#151d21;color:#eef}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #455;text-align:left}input{margin:8px}svg{max-width:100%;height:70px}</style>
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vWrng3GUtdnc1GkBj50Sf7Pn3GloamJuOUxtxEoaSCE='; style-src 'sha256-aHexOAcxx6xYQA6amepzwfPrs6btFy+Iuu5JkbyCX1E='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>玩家流派採用率</title><style>body{max-width:1200px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#151d21;color:#eef}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #455;text-align:left}input{margin:8px}svg{max-width:100%;height:70px}.scroll{overflow:auto}</style>
 <h1>玩家流派採用率</h1><p>比較同來源、賽季、模式、補丁和採樣口徑。採用率反映樣本中的裝備與流派使用情形。</p>
 <label>匯入採用率報告 <input type="file" id="file" accept=".json"></label><label>搜尋 <input id="search"></label>
-<p id="scope" role="status"></p><div style="overflow:auto"><table id="rows"></table></div>
+<p id="scope" role="status"></p><div class="scroll"><table id="rows"></table></div>
 <script>
 const by=id=>document.getElementById(id), make=(tag,s)=>Object.assign(document.createElement(tag),{textContent:s});
 let data=[];
@@ -19,7 +22,8 @@ function report(){
    [6,24,168].map(h=>num(row.changes[h].pp)+(row.changes[h].denominator?'（分母 '+row.changes[h].denominator+'）':'')).join('／'),
    new Date(row.observed_at*1000).toISOString()];
   labels.forEach(x=>tr.append(make('td',x)));
-  const a=make('a','來源'); const url=new URL(row.source); if(url.protocol==='https:')a.href=url.href;
+  const a=make('a','來源');
+  try{const url=new URL(row.source);if(url.protocol==='https:'&&!url.username&&!url.password)a.href=url.href;}catch{}
   tr.lastChild.append(' ',a);
   const bar=document.createElement('progress');bar.max=1;bar.value=row.rate;tr.children[4].append(' ',bar);
   root.append(tr);

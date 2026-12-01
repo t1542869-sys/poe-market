@@ -9,9 +9,10 @@ import sqlite3
 import subprocess
 import time
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
 from urllib.error import HTTPError
 
+from local.safe_http import open_https, read_limited
 API = 'https://www.googleapis.com/youtube/v3'
 WINDOW = 21600
 INTERVAL = 10800
@@ -49,8 +50,8 @@ def youtube(key, budget=20):
             'User-Agent': 'PoE Analytics Build Radar (github.com/t1542869-sys/poe-market)',
         })
         try:
-            with urlopen(req, timeout=20) as response:
-                data = json.loads(response.read(4_000_000))
+            with open_https(req, 'www.googleapis.com', timeout=20, private=True) as response:
+                data = json.loads(read_limited(response, 4_000_000))
         except HTTPError as exc:
             retry = exc.headers.get('Retry-After', '') if exc.headers else ''
             raise LimitError(exc.code, now + max(INTERVAL, int(retry) if retry.isdecimal() else 0)) from None

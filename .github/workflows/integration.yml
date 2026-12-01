@@ -1,7 +1,7 @@
 name: PoE integrated acceptance
 on:
   pull_request:
-    paths: ['local/**', 'integration/**', 'analysis/**', 'adoption/**', 'radar/**', 'market_tools/**', '.github/workflows/integration.yml']
+    paths: ['local/**', 'integration/**', 'analysis/**', 'adoption/**', 'radar/**', 'market_tools/**', 'stage_public.py', 'public_contract.py', 'test_stage_public.py', '.github/workflows/integration.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: python3 -m unittest test_collector market_tools.test_hourly radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback integration.test_integration
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest test_stage_public test_collector market_tools.test_hourly radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback integration.test_integration
       - run: python3 -m unittest test_local
         working-directory: local
-      - run: node local/test_profit_report.js && node --check local/modules.js
+      - run: node local/test_profit_report.js && node --check local/modules.js && node --check local/dashboard.js && node --check local/profit.js

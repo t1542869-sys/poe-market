@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 *.sqlite3
 *.sqlite3-*
+*.sqlite3.tmp
+.poe-analytics/
+.poe-analytics*/
 .env
 .env.*
 *.token
