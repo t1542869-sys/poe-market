@@ -19,7 +19,8 @@ def private_root():
     if selected.is_symlink():
         raise ValueError('私人資料夾不能是符號連結')
     root = selected.resolve()
-    if any((parent / '.git').exists() for parent in (root, *root.parents)):
+    metadata = (parent / '.git' for parent in (root, *root.parents))
+    if any(path.is_file() or path.is_symlink() or (path / 'HEAD').is_file() for path in metadata):
         raise ValueError('私人資料夾須在 Git 工作樹以外')
     return root
 

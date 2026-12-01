@@ -1,5 +1,6 @@
 import base64
 import email.message
+import gzip
 import hashlib
 import io
 import json
@@ -9,6 +10,8 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request
+import urllib.response
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -17,6 +20,7 @@ from unittest.mock import patch
 import app
 import profit
 import public_cache
+import safe_http
 import stash_oauth
 import storage_paths
 class Tests(unittest.TestCase):
@@ -780,7 +784,10 @@ class PrivacyTests(unittest.TestCase):
         handler = app.Handler.__new__(app.Handler)
         handler.server = SimpleNamespace(server_port=8765)
         body = b'{"realm":"poe1","league":"League"}'
-        handler.headers = {'Host': host, 'Content-Length': str(len(body))}
+        handler.headers = email.message.Message()
+        handler.headers['Host'] = host
+        handler.headers['Content-Length'] = str(len(body))
+        handler.headers['Content-Type'] = 'application/json'
         if origin is not None:
             handler.headers['Origin'] = origin
         if token is not None:
@@ -816,6 +823,68 @@ class PrivacyTests(unittest.TestCase):
         handler.log_message = lambda fmt, *args: messages.append(fmt % args)
         handler.log_request(303)
         self.assertEqual(messages, ['GET /oauth/callback 303'])
+
+    def test_cross_site_get_and_callback_subresource_are_rejected(self):
+        handler, replies = self.handler()
+        handler.headers['Sec-Fetch-Site'] = 'cross-site'
+        handler.path = '/profit?realm=poe1'
+        handler.do_GET()
+        self.assertEqual(replies, [403])
+        handler.path = '/oauth/callback?state=fixture&code=fixture'
+        handler.headers['Sec-Fetch-Mode'] = 'no-cors'
+        handler.headers['Sec-Fetch-Dest'] = 'image'
+        with patch.object(app.STASH, 'callback') as callback:
+            handler.do_GET()
+        callback.assert_not_called()
+        self.assertEqual(replies, [403, 403])
+
+    def test_http_response_security_policy_and_post_limits(self):
+        handler, replies = self.handler(origin='http://127.0.0.1:8765', token=app.CSRF)
+        handler.headers.replace_header('Content-Length', '2000001')
+        handler.do_POST()
+        self.assertEqual(replies, [413])
+        handler.headers.replace_header('Content-Type', 'text/plain')
+        handler.do_POST()
+        self.assertEqual(replies, [413, 415])
+        headers = {}
+        handler.send_response = lambda code: None
+        handler.send_header = headers.__setitem__
+        handler.end_headers = lambda: None
+        handler.wfile = io.BytesIO()
+        handler.send_local(200, 'text/html; charset=utf-8', b'')
+        self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
+        self.assertNotIn('unsafe-inline', headers['Content-Security-Policy'])
+        self.assertEqual(headers['Cross-Origin-Resource-Policy'], 'same-origin')
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+
+    def test_outbound_rejects_unapproved_host_redirect_and_large_body(self):
+        calls = []
+        real_build = urllib.request.build_opener
+
+        class SyntheticHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                calls.append((request.get_method(), request.full_url))
+                headers = email.message.Message()
+                headers['Location'] = 'https://outside.invalid/'
+                response = urllib.response.addinfourl(io.BytesIO(b''), headers, request.full_url, 302)
+                response.msg = 'Found'
+                return response
+
+        with patch.object(safe_http, 'build_opener',
+                          side_effect=lambda *handlers: real_build(*handlers, SyntheticHTTPS())):
+            with self.assertRaises(ValueError):
+                safe_http.open_https(urllib.request.Request('https://outside.invalid/'),
+                                     'api.pathofexile.com', timeout=1)
+            with self.assertRaises(urllib.error.HTTPError) as redirect:
+                safe_http.open_https(urllib.request.Request('https://api.pathofexile.com/'),
+                                     'api.pathofexile.com', timeout=1, private=True)
+            self.assertEqual(redirect.exception.code, 302)
+            redirect.exception.close()
+        self.assertEqual(calls, [('GET', 'https://api.pathofexile.com/')])
+        with self.assertRaises(ValueError):
+            safe_http.read_limited(io.BytesIO(b'12345'), 4)
+        with self.assertRaises(ValueError):
+            safe_http.decompress_limited(gzip.compress(b'12345'), 4)
 
 
 if __name__ == '__main__':

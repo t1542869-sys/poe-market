@@ -3,11 +3,16 @@
 import json
 import urllib.request
 from email.utils import parsedate_to_datetime
+if __package__:
+    from .safe_http import open_https, read_limited
+else:
+    from safe_http import open_https, read_limited
 
 REALMS = ('poe1', 'poe2')
 HOUR = 3600
 BLOCKED_CODES = (401, 403, 429)
 API = 'https://web.poecdn.com/api/currency-exchange'
+MARKET_LIMIT = 32_000_000
 USER_AGENT = 'PoE-Analytics/0.2.2 (contact: https://github.com/t1542869-sys/poe-market/issues)'
 METRICS = ('lowest_stock', 'highest_stock', 'lowest_ratio', 'highest_ratio')
 
@@ -21,11 +26,11 @@ def fetch_hour(realm, hour):
         raise ValueError('Unknown realm')
     suffix = '/poe2' if realm == 'poe2' else ''
     req = urllib.request.Request(
-        f'{API}{suffix}/{hour}',
+        f'{API}{suffix}/{cursor(hour)}',
         headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'},
     )
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return json.load(response)
+    with open_https(req, 'web.poecdn.com', timeout=30) as response:
+        return json.loads(read_limited(response, MARKET_LIMIT))
 
 
 def retry_after(error, now):

@@ -7,8 +7,9 @@ from pathlib import Path
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
+from local.safe_http import open_https, read_limited
 from market_tools.hourly import save
 
 BASE = 'https://poe.ninja'
@@ -29,8 +30,8 @@ def request(path, etag=None):
     headers = {'User-Agent':UA,'Accept':'application/json'}
     if etag:
         headers['If-None-Match'] = etag
-    with urlopen(Request(BASE + path, headers=headers),timeout=20) as result:
-        return json.loads(result.read(8_000_000)), result.headers.get('ETag')
+    with open_https(Request(BASE + path, headers=headers), 'poe.ninja', timeout=20) as result:
+        return json.loads(read_limited(result, 8_000_000)), result.headers.get('ETag')
 
 
 def estimate(realm, league, kind, data, now):

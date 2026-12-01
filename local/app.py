@@ -28,6 +28,14 @@ PROFIT_STATE = threading.Lock()
 REPORT_LOCK = threading.Lock()
 STATUS={}
 GITHUB_MANIFESTS = {}
+ASSETS = {
+    '/': ('index.html', 'text/html'),
+    '/dashboard.css': ('dashboard.css', 'text/css'),
+    **{f'/{name}.js': (f'{name}.js', 'text/javascript')
+       for name in ('dashboard', 'profit', 'profit_report', 'modules')},
+}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 HOUR = market_data.HOUR
 DIRECT_SOURCE = 'GGG Currency Exchange'
 STATUS_LABELS = {
@@ -483,21 +491,44 @@ def profit_action(action, realm, league, a):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(15)
+        super().setup()
+
     def valid_host(self):
         port = self.server.server_port
-        return self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+        hosts = self.headers.get_all('Host', [])
+        return len(hosts) == 1 and hosts[0] in (f'127.0.0.1:{port}', f'localhost:{port}')
+
+    def same_origin(self, require_origin=False):
+        origins = self.headers.get_all('Origin', [])
+        return ((origins == ['http://' + self.headers['Host']] or not origins and not require_origin)
+                and self.headers.get('Sec-Fetch-Site') in (None, 'none', 'same-origin'))
 
     def log_request(self, code='-', size='-'):
-        # The OAuth authorization code and private query parameters stay out of logs.
-        self.log_message('%s %s %s', self.command, self.path.partition('?')[0], code)
+        path = getattr(self, 'path', '').partition('?')[0]
+        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules')
+        method = self.command if self.command in ('GET', 'POST') else '-'
+        self.log_message('%s %s %s', method, path if path in known else '[local]', code)
 
-    def send_local(self, code, content_type, content):
+    def log_error(self, *args):
+        self.log_message('HTTP request error')
+
+    def send_error(self, code, message=None, explain=None):
+        self.reply({'error': 'HTTP 請求無效'}, code)
+
+    def send_local(self, code, content_type, content, location=None):
         self.send_response(code)
         self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(content)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Security-Policy', CSP)
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        if location is not None:
+            self.send_header('Location', location)
         self.end_headers()
         self.wfile.write(content)
 
@@ -508,26 +539,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid_host():
             return self.reply({'error': '本機來源無效'}, 403)
-        url = urllib.parse.urlsplit(self.path)
-        query = urllib.parse.parse_qs(url.query)
+        try:
+            if not self.path.startswith('/') or self.path.startswith('//') or len(self.path) > 8192:
+                raise ValueError
+            url = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(url.query, max_num_fields=24)
+        except ValueError:
+            return self.reply({'error': '本機網址無效'}, 400)
         if url.path == '/oauth/callback':
+            if (self.headers['Host'] != urllib.parse.urlsplit(stash_oauth.REDIRECT).netloc
+                    or self.headers.get('Sec-Fetch-Mode') not in (None, 'navigate')
+                    or self.headers.get('Sec-Fetch-Dest') not in (None, 'document')
+                    or self.headers.get_all('Origin', []) not in ([], ['https://www.pathofexile.com'])):
+                return self.reply({'error': '授權回呼來源無效'}, 403)
             try:
-                STASH.callback(query.get('state', [''])[0], query.get('code', [''])[0])
-                self.send_response(303)
-                self.send_header('Location', '/#profit')
-                self.send_header('Referrer-Policy', 'no-referrer')
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
+                if len(query.get('state', [])) != 1 or len(query.get('code', [])) > 1:
+                    raise stash_oauth.StashError('授權回呼參數無效')
+                STASH.callback(query['state'][0], '' if 'error' in query else query.get('code', [''])[0])
+                self.send_local(303, 'text/plain; charset=utf-8', b'', location='/#profit')
             except stash_oauth.StashError as error:
                 self.reply({'error': str(error)}, 400)
             return
-        origin = self.headers.get('Origin')
-        if (origin and origin != 'http://' + self.headers['Host']
-                or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+        if not self.same_origin():
             return self.reply({'error': '本機來源無效'}, 403)
-        if url.path in ('/', '/profit.js', '/profit_report.js', '/modules.js'):
-            file = 'index.html' if url.path == '/' else url.path[1:]
-            kind = 'text/html' if url.path == '/' else 'text/javascript'
+        if url.path in ASSETS:
+            file, kind = ASSETS[url.path]
             return self.send_local(200, kind + '; charset=utf-8', (ROOT/file).read_bytes())
         realm = query.get('realm', ['poe1'])[0]
         league = query.get('league', [''])[0].strip()
@@ -570,12 +606,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         csrf = self.headers.get('X-CSRF-Token', '')
-        if (not self.valid_host() or self.headers.get('Origin') != 'http://' + self.headers['Host']
+        if (not self.valid_host() or not self.same_origin(require_origin=True)
                 or not csrf.isascii() or not secrets.compare_digest(csrf, CSRF)):
             return self.reply({'error': '本機來源或 CSRF 驗證失敗，請重新整理頁面'}, 403)
         try:
-            n=int(self.headers.get('Content-Length','0'))
-            if not 0 < n <= 2_000_000:raise ValueError('資料大小無效')
+            lengths = self.headers.get_all('Content-Length', [])
+            if self.headers.get('Transfer-Encoding') or self.headers.get_content_type() != 'application/json':
+                return self.reply({'error': '只接受本機 JSON 資料'}, 415)
+            if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,7}', lengths[0]):
+                return self.reply({'error': '資料大小無效'}, 400)
+            n = int(lengths[0])
+            if not 0 < n <= 2_000_000:
+                return self.reply({'error': '資料大小無效'}, 413)
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
             if self.path == '/modules/import' and dashboard is not None:

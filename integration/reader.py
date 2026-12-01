@@ -1,12 +1,12 @@
 """Read only supported public report paths, using the bounded public SQLite cache."""
-import gzip
-import io
 import json
 from pathlib import Path
 import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from local.safe_http import decompress_limited, open_https, read_limited
 
 PATH = re.compile(
     r'(?:market_index/(?:poe1|poe2)/(?:index\.json|[0-9]{1,12}\.json\.gz)'
@@ -22,23 +22,20 @@ FRESH = 900
 
 
 def remote(repo, path, etag):
+    if not REPO.fullmatch(repo) or repo.endswith(('/.', '/..')) or not PATH.fullmatch(path):
+        raise ValueError('報告位置不在允許範圍')
     headers={'User-Agent':'PoE Analytics (github.com/t1542869-sys/poe-market)','Accept':'application/json'}
     if etag:
         headers['If-None-Match']=etag
-    with urlopen(Request(f'https://raw.githubusercontent.com/{repo}/main/{path}',headers=headers),timeout=12) as response:
-        return response.read(MAX_RAW+1),response.headers.get('ETag')
+    request = Request(f'https://raw.githubusercontent.com/{repo}/main/{path}', headers=headers)
+    with open_https(request, 'raw.githubusercontent.com', timeout=12) as response:
+        return read_limited(response, MAX_RAW), response.headers.get('ETag')
 
 
 def decoder(content,path):
     if len(content)>MAX_RAW:
         raise ValueError('報告檔過大')
-    if path.endswith('.gz'):
-        with gzip.GzipFile(fileobj=io.BytesIO(content)) as stream:
-            raw=stream.read(MAX_JSON+1)
-    else:
-        raw=content
-    if len(raw)>MAX_JSON:
-        raise ValueError('報告解壓縮超出限制')
+    raw = decompress_limited(content, MAX_JSON) if path.endswith('.gz') else content
     result=json.loads(raw)
     if not isinstance(result,dict) or result.get('schema_version')!=1:
         raise ValueError('報告版本不符')

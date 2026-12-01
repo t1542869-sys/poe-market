@@ -20,7 +20,14 @@
   };
   function source(url,label) {
     const a=node('a',label);
-    if(typeof url==='string'&&url.startsWith('https://')) {a.href=url;a.rel='noopener noreferrer';a.target='_blank';}
+    try {
+      const target = new URL(url);
+      if (target.protocol === 'https:' && !target.username && !target.password) {
+        a.href = target.href;
+        a.rel = 'noopener noreferrer';
+        a.target = '_blank';
+      }
+    } catch { /* Invalid sources stay visible as text. */ }
     return a;
   }
   function makeTable(root,titles,data) {

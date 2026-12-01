@@ -2,12 +2,12 @@
 from contextlib import closing
 import json
 import os
-from pathlib import Path
 import time
 
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
 from integration.reader import LICENSED_REPO, local_fixture, remote, report
+from local.safe_http import read_limited
 from local.storage_paths import prepare_directory, private_root
 from market_tools.ninja_series import open_series, view
 from radar.monitor import connect, guide, guides_as_of, snapshots
@@ -18,7 +18,10 @@ ITEM_QUOTES={'C':'Metadata/Items/Currency/CurrencyRerollRare',
 
 def runtime_state(root):
     path=root/'runtime-status.json'
-    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    if not path.is_file():
+        return {}
+    with path.open('rb') as stream:
+        return json.loads(read_limited(stream, 4_000_000))
 
 
 def fetcher():

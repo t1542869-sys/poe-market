@@ -158,11 +158,18 @@
       if (session) {
         $('pReportCoin').value = session.quote;
         loadedReports = '';
-        $('pQuantities').innerHTML = Object.keys(session.items).map(item =>
-          `<tr data-item="${esc(item)}"><td>${esc(itemName(item))}</td>
-            <td><input aria-label="${esc(itemName(item))} 數量" type="number" min="0" step="1"></td>
-            <td><input aria-label="${esc(itemName(item))} 人工單價" type="number" min="0" step="any"></td></tr>`
-        ).join('');
+        const rows = Object.keys(session.items).map(item => {
+          const row = document.createElement('tr');
+          row.dataset.item = item;
+          row.append(textElement('td', itemName(item)));
+          for (const [label, step] of [['數量', '1'], ['人工單價', 'any']]) {
+            const input = Object.assign(document.createElement('input'), {type: 'number', min: '0', step});
+            input.setAttribute('aria-label', itemName(item) + ' ' + label);
+            row.insertCell().append(input);
+          }
+          return row;
+        });
+        $('pQuantities').replaceChildren(...rows);
       }
     }
     if (!session) return;
@@ -212,17 +219,11 @@
   }
 
   function addFlow(container, flow = {}) {
-    const row = document.createElement('div');
-    row.innerHTML = `
-      <label>類型 <select>
-        <option value="in">範圍外轉入</option><option value="out">轉往範圍外</option>
-        <option value="inside_cost">範圍內消耗</option><option value="outside_cost">範圍外支付成本</option>
-        <option value="internal">範圍內移轉</option>
-      </select></label>
-      <label>道具 ID <input value="${esc(flow.item || '')}" placeholder="C、D 或市場 ID"></label>
-      <label>數量 <input type="number" min="1" step="1" value="${esc(flow.units || '')}"></label>
-      <label>備註 <input value="${esc(flow.note || '')}"></label>
-      <button type="button">刪除此列</button>`;
+    const row = $('profitFlowFields').content.firstElementChild.cloneNode(true);
+    const [item, units, note] = row.querySelectorAll('input');
+    item.value = flow.item ?? '';
+    units.value = flow.units ?? '';
+    note.value = flow.note ?? '';
     row.querySelector('select').value = flow.kind || 'in';
     row.querySelector('button').onclick = () => row.remove();
     $(container).append(row);
@@ -267,7 +268,7 @@
     table('pDaily', ['日期', ...heads], daily.map(row => [...row.label, ...summarize(row)]));
     table('pStrategies', ['策略', '監控範圍', ...heads], strategies.map(row => {
       const [strategy, scope, items] = row.label;
-      return [esc(strategy), esc(scope) + '（' + items + ' 種道具）', ...summarize(row)];
+      return [strategy, scope + '（' + items + ' 種道具）', ...summarize(row)];
     }));
     chart('pCurve', (partial ? '部分累計刷圖淨收益' : '累計刷圖淨收益') + '（' + coin + '）',
       points, Infinity, timeAt);
@@ -278,27 +279,32 @@
         const category = v.state === 'baseline' ? (row.phase ? '恢復後新基準' : '期初基準') +
           (row.seconds ? '・前段未統計' : '') : classifications[v.state];
         return [
-          esc(timeAt(row.ts)), esc(row.strategy + ' ／ ' + sources[row.source]), category,
+          timeAt(row.ts), row.strategy + ' ／ ' + sources[row.source], category,
           `${duration(row.seconds)} / ${row.id == null ? '—' : row.maps}`, drawValue(v.net, coin),
           drawValue(v.net == null || !row.seconds ? null : v.net * 3600 / row.seconds, coin),
           drawValue(v.net == null || !row.maps ? null : v.net / row.maps, coin),
           ...[v.quantity, v.change, v.asset, v.external, v.inside_cost, v.outside_cost].map(value => drawValue(value, coin)),
           v.total == null || v.state === 'baseline' ? '—' : `${v.comparable} / ${v.total}`,
-          row.id == null ? '—' : `<button data-snapshot="${row.id}">查看</button>`,
+          row.id == null ? '—' : detailButton(row),
         ];
       }));
-    $('pHistory').querySelectorAll('button').forEach(button => {
-      button.onclick = () => details(history.find(row => row.id === +button.dataset.snapshot)).catch(error => message(error.message));
-    });
+
 
     const trades = state.data.trades.filter(row => row.quote === coin);
     table('pTrades', ['登記時間', '類型', '道具', '數量', '收付', '出售成本', '費用', '已實現收益', '備註'],
-      trades.map(row => [esc(timeAt(row.ts)), tradeKinds[row.kind], esc(itemName(row.item)), fmt(row.units, 0),
-        ...[row.settlement, row.basis, row.fees, row.realized].map(value => drawValue(value, coin)), esc(row.note)]));
+      trades.map(row => [timeAt(row.ts), tradeKinds[row.kind], itemName(row.item), fmt(row.units, 0),
+        ...[row.settlement, row.basis, row.fees, row.realized].map(value => drawValue(value, coin)), row.note]));
     const realized = trades.filter(row => row.realized != null);
     $('pRealized').textContent = realized.length ?
       '已實現收益合計 ' + drawValue(realized.reduce((sum, row) => sum + row.realized, 0), coin) :
       '尚無成本已知的出售紀錄';
+  }
+
+  function detailButton(row) {
+    const button = textElement('button', '查看');
+    button.type = 'button';
+    button.onclick = () => details(row).catch(error => message(error.message));
+    return button;
   }
 
   function priceLabel(price) {
@@ -327,15 +333,15 @@
       (warnings.length ? ' ｜ 缺失或不可比 ' + warnings.map(itemName).join('、') : '');
     const items = Object.entries(result.items).map(([item, value]) => {
       const reference = v.references[item];
-      return [esc(itemName(item)), value.units == null ? '缺失' : fmt(value.units, 0),
-        drawValue(value.price.value, row.quote), esc(priceLabel(value.price)),
-        reference ? esc(drawValue(reference.value, row.quote) + ' 期初參考（期初數量 0；' +
-          timeAt(reference.reference_at) + '）') : '—'];
+      return [itemName(item), value.units == null ? '缺失' : fmt(value.units, 0),
+        drawValue(value.price.value, row.quote), priceLabel(value.price),
+        reference ? drawValue(reference.value, row.quote) + ' 期初參考（期初數量 0；' +
+          timeAt(reference.reference_at) + '）' : '—'];
     });
     table('pDetailsTable', ['道具', '數量', '估值單價', '來源、路徑與價格時段', '新增品項參考價'], items);
     table('pFlowTable', ['移轉／耗材', '道具', '數量', '基準單價', '來源與時間', '備註'],
-      result.flows.map(flow => [flowKinds[flow.kind], esc(itemName(flow.item)), fmt(flow.units, 0),
-        drawValue(flow.price.value, row.quote), esc(priceLabel(flow.price)), esc(flow.note)]));
+      result.flows.map(flow => [flowKinds[flow.kind], itemName(flow.item), fmt(flow.units, 0),
+        drawValue(flow.price.value, row.quote), priceLabel(flow.price), flow.note]));
     show('pFlowTable', result.flows.length > 0);
     $('pReviewChecked').checked = result.reviewed;
     $('pReviewMaps').value = result.maps;
@@ -375,8 +381,16 @@
     const {league, realm} = context();
     const {tabs} = await send('stash_tabs', {});
     if (state.league !== league || state.realm !== realm) return;
-    $('pTabs').innerHTML = tabs.length ? tabs.map(tab =>
-      `<label><input type="checkbox" value="${esc(tab.id)}">${esc(tab.name)}</label>`).join('') : '此聯盟沒有可選倉庫頁';
+    if (!tabs.length) {
+      $('pTabs').textContent = '此聯盟沒有可選倉庫頁';
+      return;
+    }
+    $('pTabs').replaceChildren(...tabs.map(tab => {
+      const label = document.createElement('label');
+      label.append(Object.assign(document.createElement('input'), {type: 'checkbox', value: tab.id}),
+        document.createTextNode(tab.name));
+      return label;
+    }));
   });
   bind('pPickItem', () => {
     const id = $('pItemPicker').value;
