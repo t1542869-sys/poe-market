@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - collector.py
+      - cloud_publish.py
+      - test_cloud_publish.py
       - test_collector.py
       - local/**
       - market_tools/**
@@ -28,7 +30,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: python3 -m unittest test_collector test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
+      - run: python3 -m unittest test_collector test_cloud_publish test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
       - run: python3 -m unittest test_local
         working-directory: local
       - run: node local/test_profit_report.js
@@ -48,35 +50,12 @@ jobs:
           ref: refs/heads/main
           persist-credentials: false
       - name: Verify the production checkout
-        run: python3 -m unittest test_collector test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
-      - name: Collect public hours and catch up from the saved cursors
-        id: collect
-        continue-on-error: true
-        run: python3 collector.py
-      - name: Validate and commit source archives locally
-        run: |
-          python3 stage_public.py market
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git diff --cached --quiet; then
-            git commit -m 'Update public market history'
-          fi
-      - name: Update the market index
-        run: python3 -m market_tools.hourly --out market_index
-      - name: Publish the due research slot
-        run: python3 -m analysis.pipeline --if-due --source-commit "$(git rev-parse HEAD)"
-      - name: Validate and commit derived reports locally
-        run: |
-          python3 stage_public.py derived
-          if ! git diff --cached --quiet; then
-            git commit -m 'Publish PoE market index and due research'
-          fi
-      - name: Publish the validated source and reports together
+        run: python3 -m unittest test_collector test_cloud_publish test_stage_public market_tools.test_hourly analysis.test_engine analysis.test_feedback
+      - name: Collect, checkpoint and publish validated public phases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           gh auth setup-git --hostname github.com
-          git push origin HEAD:main
-      - name: Report collector failure
-        if: steps.collect.outcome == 'failure'
-        run: exit 1
+          python3 cloud_publish.py
