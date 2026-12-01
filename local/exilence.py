@@ -143,30 +143,36 @@ def packed(data, fixed):
             yield value
 
 
-def quantities_from_tab(data):
+def quantities_from_tab(data, scope):
     tab, kind = '', 0
-    ids, units = [], []
+    columns = []
     for field, wire, value in fields(data):
         if field == 1:
             tab = wire_text(wire, value)
         elif field == 2 and wire == 0:
             kind = value
         elif field in (6, 7):
-            target = ids if field == 6 else units
-            if wire == 2:
-                target.extend(packed(value, field == 6))
-            elif field == 6 and wire == 1:
-                target.append(struct.unpack('<Q', value)[0])
-            elif field == 7 and wire == 0:
-                target.append(value)
-            else:
-                raise ExilenceError('Exilence 道具數量欄位不符')
-            if len(target) > MAX_ROWS:
-                raise ExilenceError('Exilence 道具數量列超出上限')
+            columns.append((field, wire, value))
     if kind == 2 and not tab:
         return None, ()
-    if (kind != 1 or not TAB.fullmatch(tab) or len(ids) != len(units)
-            or len(set(ids)) != len(ids) or any(not 0 < n < 2**32 for n in units)):
+    if kind != 1 or not TAB.fullmatch(tab):
+        raise ExilenceError('Exilence 快照的倉庫頁類型不符')
+    if tab not in scope:
+        raise ExilenceError('Exilence 快照的倉庫範圍已變更')
+    ids, units = [], []
+    for field, wire, value in columns:
+        target = ids if field == 6 else units
+        if wire == 2:
+            target.extend(packed(value, field == 6))
+        elif field == 6 and wire == 1:
+            target.append(struct.unpack('<Q', value)[0])
+        elif field == 7 and wire == 0:
+            target.append(value)
+        else:
+            raise ExilenceError('Exilence 道具數量欄位不符')
+        if len(target) > MAX_ROWS:
+            raise ExilenceError('Exilence 道具數量列超出上限')
+    if len(ids) != len(units) or len(set(ids)) != len(ids) or any(not 0 < n < 2**32 for n in units):
         raise ExilenceError('Exilence 快照的倉庫頁或數量不完整')
     return tab, zip(ids, units)
 
@@ -193,10 +199,10 @@ def decode_body(blob, scope):
             continue
         if wire != 2:
             raise ExilenceError('Exilence 倉庫頁的格式不符')
-        tab, entries = quantities_from_tab(value)
+        tab, entries = quantities_from_tab(value, scope)
         if tab is None:
             continue
-        if tab not in scope or tab in visited:
+        if tab in visited:
             raise ExilenceError('Exilence 快照的倉庫範圍已變更')
         visited.add(tab)
         for ident, units in entries:

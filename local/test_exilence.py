@@ -75,7 +75,9 @@ class ExilenceTests(unittest.TestCase):
         ident = f'22222222-2222-7222-8222-{n:012x}'
         if body is None:
             prices = length(3, struct.pack('<Q', DEFINITION)) + length(4, struct.pack('<d', 999.0))
-            body = tab(TAB, a) + tab(OTHER_TAB, b) + prices + length(2, b'\x10\x02')
+            # A character definition outside the selected stash scope is never loaded.
+            character = b'\x10\x02' + length(6, struct.pack('<Q', 9000)) + length(7, var(999))
+            body = tab(TAB, a) + tab(OTHER_TAB, b) + prices + length(2, character)
         blob = zstandard.ZstdCompressor(write_content_size=False).compress(body)
         with self.writer:
             self.writer.execute('INSERT INTO snapshots VALUES(?,?,?,?,?)', (account, ident, PROFILE, ts, blob))
