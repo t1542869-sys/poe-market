@@ -456,6 +456,10 @@ def stash_worker():
         time.sleep(10)
 
 
+def local_item_names(realm):
+    return item_catalog.names(realm, storage_paths.private_root())
+
+
 def profit_action(action, realm, league, a):
     global EXILENCE, EXILENCE_STATUS
     at_ms = int(time.time() * 1000)
@@ -497,15 +501,34 @@ def profit_action(action, realm, league, a):
     def from_exilence(items):
         if EXILENCE is None:
             raise ValueError('Exilence 唯讀來源尚未啟用')
-        return EXILENCE.capture(realm, league, items, at_ms)
+        if items is not None:
+            return EXILENCE.capture(realm, league, items, at_ms)
+        catalogue = local_item_names(realm)
+        exact = {ident: exilence.text_identity(row['identity']) for ident, row in catalogue.items()
+                 if 'identity' in row}
+        for ident, row in item_catalog.builtin('poe1').items():
+            en = row['en']
+            exact.setdefault(ident, (en, en, 5, 0, '', False))
+        return EXILENCE.capture(realm, league, None, at_ms, exact)
 
     with db() as c:
+        if action == 'price':
+            quote = a['quote']
+            if quote not in profit.COINS:
+                raise ValueError('未知計價幣')
+            items = a['items']
+            if not isinstance(items, list) or not 1 <= len(items) <= profit.MAX_ITEMS:
+                raise ValueError('估價道具數超出上限')
+            scope = dict(realm=realm, league=league, quote=quote)
+            return {'prices': {item: profit.price_at(c, scope, item, now)
+                               for item in {profit.item_id(raw) for raw in items}}}
+
         if action == 'start':
             if a.get('exilence') is True:
                 if a.get('tabs') or realm != 'poe1':
                     raise ValueError('請只選 Exilence 快照來源')
                 with EXILENCE_CONFIG:
-                    capture = from_exilence(profit.parse_items(a['items']))
+                    capture = from_exilence(None if a.get('auto_items') is True else profit.parse_items(a['items']))
                     return {'session_id': profit.start(c, realm, league, a, now, capture=capture)}
             if a.get('tabs') and not STASH.status()['connected']:
                 raise ValueError('請先完成 PoE1 倉庫授權')
@@ -516,7 +539,7 @@ def profit_action(action, realm, league, a):
         sid = profit.integer(a['session_id'], 1)
         if action in ('pause', 'resume', 'end'):
             session = profit.session_row(c, sid, realm, league)
-            capture = (from_exilence(json.loads(session['items']))
+            capture = (from_exilence(None if session['item_mode'] == 'stash' else json.loads(session['items']))
                        if action == 'resume' and session['state'] == 'paused' and session['exilence_scope'] else None)
             profit.transition(c, realm, league, sid, action, now, discard=a.get('discard', False), capture=capture)
         elif action == 'snapshot':
@@ -527,11 +550,15 @@ def profit_action(action, realm, league, a):
             if session['exilence_scope']:
                 if session['state'] != 'running':
                     raise ValueError('請先繼續正在計時的場次')
-                capture = from_exilence(json.loads(session['items']))
+                capture = from_exilence(None if session['item_mode'] == 'stash' else json.loads(session['items']))
                 return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now,
                                                         'exilence', capture=capture)}
             source = 'csv' if 'csv' in a else 'manual'
-            return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source)}
+            csv_values = None
+            if source == 'csv' and session['item_mode'] == 'editable':
+                csv_values = profit.csv_items(a['csv'], item_catalog.resolver(local_item_names(realm), profit.item_id))
+            return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source,
+                                                    csv_values=csv_values)}
         elif action == 'review':
             profit.review(c, realm, league, sid, profit.integer(a['snapshot_id'], 1), a)
         else:
@@ -624,11 +651,15 @@ class Handler(BaseHTTPRequestHandler):
                                         query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
         try:
             if url.path == '/item-names':
+                result = {'ids': item_catalog.bundled_ids(realm)}
                 try:
-                    return self.reply({'items': item_catalog.names(realm, storage_paths.private_root())})
+                    result['items'] = local_item_names(realm)
                 except (ValueError, OSError):
-                    return self.reply({'items': item_catalog.builtin(realm),
-                                       'warning': '本機名稱檔無法使用，已保留內建名稱'})
+                    result.update(items=item_catalog.builtin(realm), warning='本機名稱檔無法使用，已保留內建名稱')
+                # Exact identity tuples are used server-side for snapshot matching only.
+                result['items'] = {ident: {key: value for key, value in row.items() if key != 'identity'}
+                                   for ident, row in result['items'].items()}
+                return self.reply(result)
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:

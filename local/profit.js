@@ -76,6 +76,7 @@
           [state.data?.session?.id, state.data?.session?.last_snapshot_id].join('/')) {
         return refresh();
       }
+      if (!full && data.session && state.data?.session) data.session.previous = state.data.session.previous;
       clockFetched = Date.now();
       if (full && state.data) {
         for (const key of ['history', 'trades']) {
@@ -101,10 +102,9 @@
   }
 
   window.loadProfit = (realm, league) => {
-    const marketItems = [...new Set((d.market || []).map(row => row.item))].sort();
-    if (JSON.stringify(marketItems) !== $('pItemPicker').dataset.items) {
-      $('pItemPicker').dataset.items = JSON.stringify(marketItems);
-      options($('pItemPicker'), marketItems, $('pItemPicker').value, itemName);
+    if ($('pItemPicker').dataset.realm !== realm) {
+      $('pItemSearch').value = '';
+      $('pItemPicker').dataset.realm = realm;
     }
     if (state.realm === realm && state.league === league) return;
     state.version++;
@@ -114,6 +114,8 @@
     $('pTabs').replaceChildren();
     $('pFromExilence').checked = false;
     $('pExilenceAck').checked = false;
+    $('pRawItems').open = realm === 'poe1';
+    updatePickers();
     show('pExilenceScope', false);
     show('pDetail', false);
     show('pActive', false);
@@ -141,10 +143,86 @@
     $('pQuantities').querySelectorAll('input').forEach(input => { input.value = ''; });
   }
 
+  function itemPool() {
+    return [...ItemNames.ids(state.realm), ...(d.market || []).map(row => row.item)];
+  }
+
+  function updatePickers() {
+    for (const [picker, input] of [['pItemPicker', 'pItemSearch'], ['pSessionItemPicker', 'pSessionItemSearch']]) {
+      const el = $(picker);
+      options(el, ItemNames.search(state.realm, itemPool(), $(input).value), el.value, itemName);
+    }
+  }
+
+  function normalizedItem(token) {
+    const raw = token.split('|')[0].trim();
+    return raw === 'C' || raw === 'D' ? ItemNames.search(state.realm, ItemNames.ids(state.realm), raw, 1)[0] || raw : raw;
+  }
+
+  function draftItems() {
+    const raw = $('pItems');
+    $('pDraftItems').replaceChildren(...raw.value.split('\n').filter(line => line.trim()).map(line => {
+      const ident = normalizedItem(line);
+      const button = textElement('button', itemName(ident) + ' ×');
+      button.setAttribute('aria-label', '移除 ' + itemName(ident));
+      button.onclick = () => {
+        raw.value = raw.value.split('\n').filter(entry => entry !== line).join('\n');
+        draftItems();
+      };
+      return button;
+    }));
+  }
+
+  function addQuantity(item, session) {
+    if (Array.from($('pQuantities').rows).some(row => row.dataset.item === item)) return;
+    const row = $('pQuantities').insertRow();
+    row.dataset.item = item;
+    row.insertCell().textContent = itemName(item);
+    for (const [label, step] of [['數量', '1'], ['人工單價', 'any']]) {
+      const input = Object.assign(document.createElement('input'), {type: 'number', min: '0', step});
+      input.setAttribute('aria-label', itemName(item) + ' ' + label);
+      row.insertCell().append(input);
+    }
+    row.cells[2].append(textElement('small', ''));
+    if (session.item_mode === 'editable') {
+      const remove = textElement('button', '移除');
+      remove.setAttribute('aria-label', '從快照移除 ' + itemName(item));
+      remove.onclick = () => row.remove();
+      row.insertCell().append(remove);
+    }
+  }
+
+  async function showPrices(items, session) {
+    if (!items.length) return;
+    const result = await send('price', {items, quote: session.quote});
+    if (state.data?.session?.id !== session.id) return;
+    for (const row of $('pQuantities').rows) {
+      const price = result.prices[row.dataset.item];
+      if (!price) continue;
+      const input = row.cells[2].querySelector('input');
+      row.cells[2].querySelector('small').textContent = price.value == null ? ' 缺行情，可人工估價' :
+        ' ' + fmt(price.value, 6) + ' ' + session.quote +
+        (price.source === 'quote' ? '（計價單位）' : price.legs.length > 1 ? '（GGG 折算）' : '（GGG 成交）');
+      input.disabled = price.value != null;
+    }
+  }
+
+  function showStashInventory() {
+    const container = $('pStashInventory');
+    const session = state.data?.session;
+    if (!container.open || !session?.exilence_scope) return;
+    const entries = Object.entries(session.previous || {});
+    const tableNode = document.createElement('table');
+    table(tableNode, ['道具', '最近數量'], entries.slice(0, 100).map(([id,r]) =>
+      [itemName(id), r.units == null ? '未知' : fmt(r.units, 0)]));
+    $('pStashInventoryRows').replaceChildren(tableNode);
+    if (entries.length > 100) $('pStashInventoryRows').append(textElement('p', '此處顯示前 100 筆，完整數量可在快照明細核對。'));
+  }
+
   function renderSession() {
     const data = state.data;
     const session = data.session;
-    const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase]);
+    const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase, session?.item_mode === 'editable' ? Object.keys(session.items) : []]);
     const oauth = data.stash;
     if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
     const status = oauth.connected ? 'PoE1 已授權（權杖僅存於本次執行的記憶體）' :
@@ -157,6 +235,10 @@
     show('pExilenceSetup', state.realm === 'poe1' && !!state.league);
     $('pExilenceStatus').textContent = data.exilence_status || '可在此選擇本機 PoE1 設定檔與倉庫頁。';
     show('pExilenceChoice', data.exilence);
+    $('pExilenceConnection').textContent = state.realm === 'poe1' ?
+      (data.exilence ? '倉庫來源 Exilence CE 本機唯讀・已設定' : '倉庫來源 Exilence CE 本機唯讀・尚未啟用') +
+      (data.exilence_status ? ' ｜ ' + data.exilence_status : '') : '倉庫來源 手動／CSV';
+    show('pItemEntry', !data.exilence || !$('pFromExilence').checked);
     show('pNew', !session);
     show('pActive', !!session);
     const latest = session?.latest || data.latest;
@@ -165,6 +247,7 @@
       activeState,
       latest ? '最近快照 ' + timeAt(latest.ts) + ' ／ ' + sources[latest.source] +
         ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') +
+        (latest.unmapped ? ' ／ 未識別 ' + latest.unmapped + ' 種' : '') +
         (latest.operated_at == null ? '' : ' ／ 操作 ' + timeAt(latest.operated_at) +
           ' ／ 操作時間差 ' + (latest.operated_at - latest.ts) + ' 秒') :
         '尚未儲存快照',
@@ -177,6 +260,7 @@
       $('pItems').value = setup?.items ?? 'C\nD';
       $('pCoin').value = setup?.quote ?? 'C';
       $('pCadence').value = setup?.cadence ?? 30;
+      draftItems();
     }
     if (sessionKey !== state.sessionKey) {
       state.sessionKey = sessionKey;
@@ -185,18 +269,12 @@
       if (session) {
         $('pReportCoin').value = session.quote;
         loadedReports = '';
-        const rows = Object.keys(session.items).map(item => {
-          const row = document.createElement('tr');
-          row.dataset.item = item;
-          row.append(textElement('td', itemName(item)));
-          for (const [label, step] of [['數量', '1'], ['人工單價', 'any']]) {
-            const input = Object.assign(document.createElement('input'), {type: 'number', min: '0', step});
-            input.setAttribute('aria-label', itemName(item) + ' ' + label);
-            row.insertCell().append(input);
-          }
-          return row;
-        });
-        $('pQuantities').replaceChildren(...rows);
+        $('pQuantities').replaceChildren();
+        if (!session.exilence_scope) {
+          const ids = Object.keys(session.items);
+          for (const item of ids) addQuantity(item, session);
+          if (session.item_mode === 'editable') showPrices(ids, session).catch(error => message(error.message));
+        }
       }
     }
     if (!session) return;
@@ -206,6 +284,12 @@
     $('pSession').textContent = [session.strategy, session.scope, session.quote,
       session.exilence_scope ? 'Exilence CE 近似快照' : auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
     show('pManualCapture', !session.exilence_scope);
+    show('pEditItems', session.item_mode === 'editable');
+    show('pStashInventory', !!session.exilence_scope);
+    if (session.exilence_scope && $('pStashInventory').dataset.snapshot !== String(session.last_snapshot_id)) {
+      $('pStashInventory').dataset.snapshot = session.last_snapshot_id;
+      showStashInventory();
+    }
     show('pPause', running);
     show('pResume', !running);
     show('pCapture', running);
@@ -505,8 +589,21 @@
     const id = $('pItemPicker').value;
     if (!id) throw Error('此聯盟沒有可選的市場道具');
     const field = $('pItems');
-    if (field.value.split('\n').some(line => line.split('|')[0].trim() === id)) return;
+    if (field.value.split('\n').some(line => normalizedItem(line) === id)) return;
     field.value = [field.value.trim(), id].filter(Boolean).join('\n');
+    draftItems();
+  });
+  $('pItems').oninput = draftItems;
+  $('pItemSearch').oninput = updatePickers;
+  $('pSessionItemSearch').oninput = updatePickers;
+  $('pStashInventory').addEventListener('toggle', showStashInventory);
+  $('pFromExilence').onchange = () => show('pItemEntry', !$('pFromExilence').checked);
+  bind('pSessionAdd', async () => {
+    const item = $('pSessionItemPicker').value;
+    const session = state.data?.session;
+    if (!item || session?.item_mode !== 'editable') return;
+    addQuantity(item, session);
+    await showPrices([item], session);
   });
   let exilenceProfiles = [];
   let savedExilenceTabs = [];
@@ -543,14 +640,18 @@
     await resync('exilence_setup', {...exilenceForm(), profile: $('pExilenceProfile').value,
       tabs: Array.from($('pExilenceTabs').querySelectorAll('input:checked'), field => field.value),
       executable: $('pExilenceExecutable').value.trim()}, '已儲存 Exilence 設定');
-    if (state.data?.exilence) $('pFromExilence').checked = true;
+    if (state.data?.exilence) {
+      $('pFromExilence').checked = true;
+      show('pItemEntry', false);
+    }
     $('pExilenceSetup').open = false;
   });
   bind('pStart', async () => {
     const exilence = !$('pExilenceChoice').hidden && $('pFromExilence').checked;
     const tabs = exilence ? [] : Array.from($('pTabs').querySelectorAll('input:checked'), input => input.value);
     await resync('start', {tabs, items: $('pItems').value, strategy: $('pStrategy').value,
-      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value, exilence}, '開始計時');
+      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value, exilence,
+      auto_items: exilence, editable: state.realm === 'poe2'}, '開始計時');
   });
   for (const [id, action, label] of [
     ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時，請先建立新基準'],
@@ -580,9 +681,15 @@
     if (state.savingSnapshot) throw Error('請等快照儲存完成');
     return resync('end', {session_id: state.data.session.id, discard: true}, '場次已結束');
   });
-  bind('pReuse', () => {
+  bind('pReuse', async () => {
     resetSnapshotDraft();
-    const previous = state.data.session.previous;
+    const session = state.data.session;
+    const previous = session.previous;
+    if (session.item_mode === 'editable') {
+      $('pQuantities').replaceChildren();
+      for (const item of Object.keys(previous)) addQuantity(item, session);
+      await showPrices(Object.keys(previous), session);
+    }
     $('pQuantities').querySelectorAll('tr').forEach(row => {
       row.querySelector('input').value = previous[row.dataset.item]?.units ?? '';
     });

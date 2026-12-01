@@ -44,6 +44,7 @@
 <details id="profit"><summary>刷圖收益快照</summary><section>
   <p id="pContext" class="muted"></p>
   <p id="pLatest" class="muted"></p>
+  <p id="pExilenceConnection" class="muted"></p>
   <p id="pMessage" role="status" class="warn"></p>
   <label>顯示時區 <input id="pZone" value="Asia/Taipei"></label>
   <button id="pSetZone">儲存時區</button>
@@ -62,11 +63,17 @@
     <label>監控範圍 <input id="pScope" placeholder="如 通貨倉庫＋掉落頁"></label>
     <label>計價幣 <select id="pCoin"><option value="C">Chaos (C)</option><option value="D">Divine (D)</option></select></label>
     <label>提醒間隔 <select id="pCadence"><option>15</option><option selected>30</option></select> 分鐘</label>
-    <p><label for="pItems">監控道具（每行一個市場 ID 或 C、D）</label></p>
-    <label>從市場選擇 <select id="pItemPicker"></select></label>
-    <button id="pPickItem">加入監控</button>
-    <textarea id="pItems" placeholder="C&#10;D">C
-D</textarea>
+    <div id="pItemEntry">
+      <label>搜尋道具 <input id="pItemSearch" type="search" placeholder="繁中、英文或簡稱"></label>
+      <label>道具 <select id="pItemPicker"></select></label>
+      <button id="pPickItem">加入監控</button>
+      <div id="pDraftItems"></div>
+      <details id="pRawItems">
+        <summary>進階道具輸入</summary>
+        <label>每行一個市場 ID 或 C、D <textarea id="pItems" placeholder="C&#10;D">C
+D</textarea></label>
+      </details>
+    </div>
     <div id="pStashChoices" hidden>
       <button id="pLoadTabs">讀取 PoE1 倉庫清單</button>
       <div id="pTabs"></div>
@@ -100,14 +107,20 @@ D</textarea>
       <button id="pDiscardEnd">確認略過快照並結束</button>
       <button id="pCancelEnd">返回場次</button>
     </div>
+    <details id="pStashInventory" hidden><summary>最近快照的倉庫數量</summary><div id="pStashInventoryRows"></div></details>
     <div id="pCapture">
       <h4 id="pSnapshotHeading">儲存快照</h4>
       <div id="pManualCapture">
       <p class="muted">填 0 表示已確認為零，留白表示未知。人工單價只在缺少可用市場價時採用，單位為本場計價幣。</p>
-      <button id="pReuse">帶入上期數量</button>
+      <button id="pReuse">帶入上一筆道具及數量</button>
+      <div id="pEditItems" hidden>
+        <label>新增道具 <input id="pSessionItemSearch" type="search" placeholder="繁中、英文或簡稱"></label>
+        <select id="pSessionItemPicker" aria-label="選擇新增道具"></select>
+        <button id="pSessionAdd">加入快照</button>
+      </div>
       <label>CSV <input id="pFile" type="file" accept=".csv,text/csv"></label>
       <button id="pReadCsv">選用 CSV 快照</button>
-      <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price</small>
+      <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price。PoE2 可用名稱或簡稱。</small>
       <div class="scroll"><table>
         <thead><tr><th>監控道具</th><th>數量</th><th>人工單價（選填）</th></tr></thead>
         <tbody id="pQuantities"></tbody>

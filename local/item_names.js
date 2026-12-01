@@ -3,6 +3,7 @@
 const ItemNames = (() => {
   const tables = new Map();
   const pending = new Map();
+  const observed = new Map();
   const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
   const get = (realm, id) => tables.get(realm)?.[id];
   const label = (realm, id) => {
@@ -21,6 +22,7 @@ const ItemNames = (() => {
         return response.json();
       }).then(result => {
         tables.set(realm, result.items);
+        observed.set(realm, result.ids || []);
         return result.warning || '';
       }).catch(() => {
         pending.delete(realm);
@@ -29,5 +31,17 @@ const ItemNames = (() => {
     }
     return pending.get(realm);
   }
-  return {label, matches, load, ids: realm => Object.keys(tables.get(realm) || {}), get};
+  function search(realm, ids, query, limit = 80) {
+    const needle = normalize(query);
+    const values = [...new Set(ids)];
+    const exact = id => {
+      const row = get(realm, id);
+      return [id, row?.en, row?.zh, ...(row?.aliases || [])].some(v => normalize(v) === needle);
+    };
+    return values.filter(id => matches(realm, id, query))
+      .sort((a, b) => Number(exact(b)) - Number(exact(a)) ||
+        Number(Boolean(get(realm, b))) - Number(Boolean(get(realm, a))) || label(realm, a).localeCompare(label(realm, b)))
+      .slice(0, limit);
+  }
+  return {label, matches, search, load, ids: realm => [...new Set([...(observed.get(realm) || []), ...Object.keys(tables.get(realm) || {})])], get};
 })();

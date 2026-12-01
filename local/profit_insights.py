@@ -84,7 +84,7 @@ def summarize(db, realm, league, quote, now):
         SELECT * FROM profit_sessions WHERE realm=? AND league=? AND quote=? ORDER BY id
     """, session_filter):
         items = json.loads(row['items'])
-        key = (row['strategy'], row['scope'], tuple(sorted(items.items())), tuple(sorted(json.loads(row['tabs']))), row['exilence_scope'])
+        key = (row['strategy'], row['scope'], tuple(sorted(items.items())) if row['item_mode'] != 'stash' else (), tuple(sorted(json.loads(row['tabs']))), row['exilence_scope'])
         group = groups.setdefault(key, dict(strategy=row['strategy'], scope=row['scope'],
                                    item_count=len(items), sessions=0, maps=0,
                                    seconds=0, known_seconds=0, net=0, cost=0, cost_known=True,

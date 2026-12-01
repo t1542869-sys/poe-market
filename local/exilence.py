@@ -67,6 +67,7 @@ class Capture:
     captured_ms: int
     scope: str
     values: dict
+    unmapped: int = 0
 
 
 def authorize(action, table, column, database, context):
@@ -434,11 +435,17 @@ class Adapter:
             raise ExilenceError('Exilence 道具識別不可對應多個 GGG ID')
         self.executable = absolute_file(config['executable']) if 'executable' in config else None
 
-    def capture(self, realm, league, items, at_ms):
+    def capture(self, realm, league, items, at_ms, extra=None):
         if realm != 'poe1' or league != self.league:
             raise ExilenceError('Exilence 快照僅供設定的 PoE1 聯盟')
         scoped = set(self.tabs)
-        configured = {self.items[item]: item for item in items if item in self.items}
+        lookup = {**(extra or {}), **self.items} if items is None else self.items
+        requested = sorted(lookup) if items is None else items
+        by_identity = defaultdict(list)
+        for item in requested:
+            if item in lookup:
+                by_identity[lookup[item]].append(item)
+        configured = {identity: refs[0] for identity, refs in by_identity.items() if len(refs) == 1}
         if not configured:
             raise ExilenceError('此場次沒有已對應 GGG ID 的 Exilence 道具')
         file = self.path.stat(follow_symlinks=False)
@@ -476,11 +483,11 @@ class Adapter:
             raise ExilenceError('Exilence 來源檔案已被替換，請重新啟動')
         scope = hashlib.sha256(json.dumps([
             str(self.path), file.st_dev, file.st_ino, self.profile, self.league, sorted(scoped),
-            sorted((item, self.items.get(item)) for item in items),
+            sorted((item, lookup.get(item)) for item in requested),
         ], ensure_ascii=False).encode()).hexdigest()
         if self.source_tabs != scoped:
             scope = hashlib.sha256((scope + ','.join(sorted(self.source_tabs))).encode()).hexdigest()
-        return Capture(ident, captured_ms, scope, values)
+        return Capture(ident, captured_ms, scope, values, len(counts) - len(values) if items is None else 0)
 
     def preflight(self):
         compression()
