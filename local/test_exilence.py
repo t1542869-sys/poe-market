@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -8,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import zstandard
 
-from local import app, exilence, profit
+from local import app, exilence, exilence_identity, item_catalog, profit
 
 
 NOW = 1_800_000_000
@@ -41,6 +43,22 @@ def tab(key, units, ident=DEFINITION):
 
 def identity():
     return length(2, b'Fixture Orb') + length(3, b'Fixture Orb') + b'\x20\x05'
+
+
+def item_definition(name, art, frame, *, same_type=True, generated=False):
+    asset = 'https://web.poecdn.com/image/' + art + '.png'
+    if generated:
+        token = base64.urlsafe_b64encode(json.dumps([25, 14, {'f': art.removeprefix('Art/')}]).encode())
+        asset = 'https://web.poecdn.com/gen/image/' + token.decode().rstrip('=') + '/278c673716/item.png'
+    return (length(2, name.encode()) + length(3, (name if same_type else 'Different').encode())
+            + var(4*8) + var(frame) + length(5, asset.encode()))
+
+
+def stash_tab(key, **counts):
+    identifiers = [int(ident.removeprefix('id')) for ident in counts]
+    return length(2, length(1, key.encode()) + b'\x10\x01'
+                  + length(6, struct.pack('<'+'Q'*len(identifiers), *identifiers))
+                  + length(7, b''.join(var(units) for units in counts.values())))
 
 
 class ExilenceTests(unittest.TestCase):
@@ -112,6 +130,103 @@ class ExilenceTests(unittest.TestCase):
                 with self.subTest(stmt=stmt), self.assertRaises(sqlite3.DatabaseError):
                     db.execute(stmt)
         self.assertEqual((self.source.read_bytes(), wal.read_bytes()), before)
+
+    def test_reference_install_fails_closed_for_other_bytes(self):
+        name, art = 'Fixture Orb', 'Art/2DItems/Currency/Fixture'
+        raw = json.dumps({ITEM: dict(name=name, item_class='StackableCurrency', release_state='released',
+                                     properties={'stack_size': 10}, visual_identity={'dds_file': art+'.dds'})}).encode()
+        projected = exilence_identity.project(raw)
+        with (patch.object(exilence_identity, 'SOURCE_SHA', hashlib.sha256(raw).hexdigest()),
+              patch.object(exilence_identity, 'PROJECTION_SHA', hashlib.sha256(projected).hexdigest())):
+            self.assertEqual(exilence_identity.install(self.root, raw).potential({ITEM}), 1)
+            saved = self.root / exilence_identity.FILE
+            self.assertEqual(saved.read_bytes(), projected)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                exilence_identity.install(self.root, raw+b' ')
+            self.assertEqual(exilence_identity.load(self.root).by_id[ITEM], [name, art, 5])
+            saved.write_bytes(projected+b' ')
+            with self.assertRaisesRegex(ValueError, '內容不符'):
+                exilence_identity.load(self.root)
+
+    def test_same_name_needs_distinct_verified_artwork(self):
+        label = 'Fixture Fragment'
+        first, second, blocked = (f'Metadata/Items/MapFragments/Fixture{i}' for i in range(3))
+        art = 'Art/2DItems/Maps/Fixture'
+        r = exilence_identity.Reference({first:[label,art+'1',5], second:[label,art+'2',5]}, 'fixture')
+        reference = exilence_identity.Reference(r.by_id | {blocked:[label,art+'2',None]}, 'fixture')
+        matches = lambda ref, data: exilence.match_definition(exilence.decode_identity(data), [], ref)
+        self.assertEqual(matches(r,item_definition(label,art+'1',5)), (first,None))
+        self.assertEqual(matches(r,item_definition(label,art+'2',5,generated=True)), (second,None))
+        self.assertEqual(matches(reference,item_definition(label,art+'2',5)), (None,'ambiguous'))
+        self.assertEqual(matches(r,item_definition(label,art+'3',5)), (None,'art_mismatch'))
+        self.assertEqual(matches(r,item_definition(label,art+'1',6)), (None,'unsupported_class'))
+        self.assertEqual(matches(r,item_definition(label,art+'1',5,same_type=False)), (None,'variant_evidence'))
+        self.assertEqual(matches(r,item_definition(label,art+'1',5)+b'\x48\x01'), (None,'variant_evidence'))
+        self.assertIsNone(exilence_identity.snapshot_asset('https://web.poecdn.com@example.com/image/'+art+'.png'))
+        self.assertEqual(exilence.match_definition(exilence.decode_identity(item_definition(label,art+'1',5)),
+                                                 [second],r),(None,'conflicting_mapping'))
+
+    def test_verified_new_drop_is_counted_on_next_comparable_snapshot(self):
+        essence = 'Metadata/Items/Currency/CurrencyEssenceGreed1'
+        fragment = 'Metadata/Items/MapFragments/CurrencyMavenKey'
+        card = 'Metadata/Items/DivinationCards/DivinationCardADabOfInk'
+        blocked = 'Metadata/Items/MapFragments/CurrencyShaperFragment1'
+        rows = {
+            essence:['Whispering Essence of Greed','Art/2DItems/Currency/Essence/Greed1',5],
+            fragment:["The Maven's Writ",'Art/2DItems/Currency/Atlas/MavenKey',5],
+            card:['A Dab of Ink','Art/2DItems/Divination/InventoryIcon',6],
+            blocked:['Fragment of the Phoenix','Art/2DItems/Maps/AtlasMaps/FragmentPhoenix',5],
+        }
+        archive = exilence_identity.Reference(rows | {
+            'Metadata/Items/MapFragments/ShaperFragment1': [*rows[blocked][:2],None],
+        }, 'fixture-reference')
+        with self.writer:
+            for key, row in enumerate(rows.values(), 1):
+                self.writer.execute('INSERT INTO item_definitions VALUES(?,?)',
+                                    (key, item_definition(*row, generated=key==2)))
+        self.put(1, NOW*1000, body=stash_tab(TAB,id1=10)+stash_tab(OTHER_TAB))
+        database = self.root/'analytics.sqlite3'
+        with (patch.object(app,'EXILENCE',self.adapter), patch.object(app,'DB',database),
+              patch.object(app.exilence_identity,'load',return_value=archive),
+              patch.object(app,'local_item_names',return_value=item_catalog.builtin('poe1')),
+              patch.object(app.time,'time',return_value=NOW) as clock):
+            app.init()
+            with app.db() as db:
+                for item, value in ((essence,5),(fragment,20),(card,2)):
+                    db.execute('INSERT INTO market VALUES(?,?,?,?,?,?,?,?,?,?)',
+                               ('poe1',LEAGUE,NOW-3600,item,profit.COINS['C'],1,value,value,NOW,'GGG fixture'))
+            preview = app.profit_action('exilence_mapping','poe1',LEAGUE,{})
+            self.assertEqual((preview['matched'],preview['total']),(1,1))
+            sid = app.profit_action('start','poe1',LEAGUE,dict(exilence=True,auto_items=True,
+                    strategy='Fixture',scope='Selected pages',quote='C',cadence=15))['session_id']
+            for n, qty in ((2,2),(3,3)):
+                ts = NOW + 10*(n-1)
+                self.put(n,ts*1000,body=stash_tab(TAB,id1=9+n,id2=qty,id3=1,id4=4)+stash_tab(OTHER_TAB))
+                clock.return_value=ts
+                snapshot = app.profit_action('snapshot','poe1',LEAGUE,
+                                dict(session_id=sid,key=str(n),reviewed=True))['snapshot_id']
+                with app.db() as db:
+                    detail=profit.detail(db,'poe1',LEAGUE,sid,snapshot)
+                    baseline=db.execute('SELECT id FROM profit_snapshots WHERE session_id=? ORDER BY id LIMIT 1',(sid,)).fetchone()[0]
+                    self.assertNotIn(fragment,profit.saved_items(db,baseline))
+                self.assertNotIn(blocked,detail['items'])
+                self.assertEqual(detail['items'][fragment]['units'],qty)
+                result=detail['valuation']
+                self.assertEqual(result['known_net'],5 if n==2 else 25)
+                self.assertIsNone(result['net'])
+                self.assertEqual(result['exilence_mapping'],dict(total=4,matched=3,
+                                 reasons={'ambiguous':1},reference='fixture-reference'))
+            app.profit_action('review','poe1',LEAGUE,dict(session_id=sid,snapshot_id=snapshot,reviewed=True))
+            with app.db() as db:
+                self.assertEqual(profit.detail(db,'poe1',LEAGUE,sid,snapshot)['valuation']['exilence_mapping'],
+                                 result['exilence_mapping'])
+            self.put(4, (NOW+30)*1000, body=stash_tab(TAB,id1=12)+stash_tab(OTHER_TAB))
+            clock.return_value = NOW+30
+            with patch.object(app.exilence_identity,'load',return_value=None):
+                with self.assertRaisesRegex(ValueError,'身分參照已變更'):
+                    app.profit_action('snapshot','poe1',LEAGUE,dict(session_id=sid,key='4'))
+            with app.db() as db:
+                self.assertEqual(profit.preceding(db,sid)['id'],snapshot)
 
     def test_scope_version_clock_and_ambiguity(self):
         self.put(1, (NOW - 479) * 1000)

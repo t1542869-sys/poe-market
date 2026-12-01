@@ -19,6 +19,14 @@
   const itemName = item => ItemNames.label(state.realm, item);
   const drawValue = (value, unit) => value == null ? '—' : fmt(value, 4) + ' ' + unit;
   const key = () => crypto.randomUUID();
+  const mappingReasons = {
+    reference_missing: '未匯入身分參照', unknown_name: '參照沒有相同名稱', variant_evidence: '變體欄位無法確認',
+    unknown_art: '快照未提供可核對的圖示路徑', art_mismatch: '圖示路徑與參照不符',
+    ambiguous: '同名且共用圖示', unsupported_class: '道具類別或框型無法確認',
+    conflicting_mapping: '本機對照衝突', multiple_definitions: '多個快照定義對到同一個 ID',
+  };
+  const mappingText = mapping => '快照辨識 ' + mapping.matched + '／' + mapping.total + ' 個道具定義' +
+    Object.entries(mapping.reasons).map(([reason,count]) => ' ／ ' + (mappingReasons[reason] || reason) + ' ' + count).join('');
   const question = extra => new URLSearchParams({...context(), ...extra});
   const zone = () => state.data?.timezone || 'Asia/Taipei';
 
@@ -236,6 +244,7 @@
     show('pExilenceSetup', state.realm === 'poe1' && !!state.league);
     $('pExilenceStatus').textContent = data.exilence_status || '可在此選擇本機 PoE1 設定檔與倉庫頁。';
     show('pExilenceChoice', data.exilence);
+    show('pExilenceCheckMapping', data.exilence);
     $('pExilenceConnection').textContent = state.realm === 'poe1' ?
       (data.exilence ? '倉庫來源 Exilence CE 本機唯讀・已設定' : '倉庫來源 Exilence CE 本機唯讀・尚未啟用') +
       (data.exilence_status ? ' ｜ ' + data.exilence_status : '') : '倉庫來源 手動／CSV';
@@ -248,7 +257,8 @@
       activeState,
       latest ? '最近快照 ' + timeAt(latest.ts) + ' ／ ' + sources[latest.source] +
         ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') +
-        (latest.unmapped ? ' ／ 未識別 ' + latest.unmapped + ' 種' : '') +
+        (latest.exilence_mapping ? ' ／ ' + mappingText(latest.exilence_mapping) :
+          latest.unmapped ? ' ／ 未識別 ' + latest.unmapped + ' 種' : '') +
         (latest.operated_at == null ? '' : ' ／ 操作 ' + timeAt(latest.operated_at) +
           ' ／ 操作時間差 ' + (latest.operated_at - latest.ts) + ' 秒') :
         '尚未儲存快照',
@@ -544,6 +554,7 @@
       (v.state === 'incomplete' ? ' ｜ 可比道具 ' + v.comparable + '／' + v.total +
         (v.known_net == null ? '' : ' ｜ 已知部分收益 ' + drawValue(v.known_net, row.quote)) : '') +
       (warnings.length ? ' ｜ 缺失或不可比 ' + warnings.map(itemName).join('、') : '');
+    if (v.exilence_mapping) $('pDetailTime').textContent += ' ｜ ' + mappingText(v.exilence_mapping);
     const items = Object.entries(result.items).map(([item, value]) => {
       const reference = v.references[item];
       return [itemName(item), value.units == null ? '缺失' : fmt(value.units, 0),
@@ -628,6 +639,19 @@
     await showPrices([item], session);
   });
   let exilenceProfiles = [];
+  bind('pExilenceReference', async () => {
+    const file = $('pExilenceReferenceFile').files[0];
+    if (!file || file.size > 4*1024*1024) throw Error('請選擇 4 MiB 以內的 PoE1 原始參照 JSON 檔');
+    const result = await fetchJson('/profit/exilence_reference', {
+      method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token':state.data.csrf}, body:file,
+    });
+    $('pExilenceMapping').textContent = '參照已匯入。具單一可核對特徵的行情 ID ' + result.eligible +
+      '／' + result.market_total + '；實際辨識率以快照為準。';
+  });
+  bind('pExilenceCheckMapping', async () => {
+    const result = await send('exilence_mapping', {});
+    $('pExilenceMapping').textContent = mappingText(result);
+  });
   let savedExilenceTabs = [];
   function drawExilenceTabs() {
     const profile = exilenceProfiles.find(row => row.id === $('pExilenceProfile').value);

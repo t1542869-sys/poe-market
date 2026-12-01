@@ -105,6 +105,12 @@ D</textarea></label>
     <details id="pExilenceSetup" hidden>
       <summary>設定 Exilence CE 唯讀快照</summary>
       <p id="pExilenceStatus" role="status"></p>
+      <p>辨識精髓、碎片及其他掉落時，可匯入依法取得的 PoE1 基底身分參照。檔案只留在本機。</p>
+      <a href="https://repoe-fork.github.io/base_items.min.json" target="_blank" rel="noopener noreferrer">PoE1 身分參照來源（開啟後另存）</a>
+      <input id="pExilenceReferenceFile" type="file" accept=".json,application/json" aria-label="PoE1 身分參照">
+      <button id="pExilenceReference" type="button">匯入身分參照</button>
+      <button id="pExilenceCheckMapping" type="button" hidden>檢查最新快照辨識</button>
+      <p id="pExilenceMapping" role="status"></p>
       <label><input id="pExilenceAck" type="checkbox"> 我同意 Exilence CE 自身向其服務傳送快照</label>
       <label>資料庫路徑（選填） <input id="pExilencePath" placeholder="留白使用已儲存或預設位置"></label>
       <button id="pExilenceInspect">讀取目前聯盟的設定檔</button>

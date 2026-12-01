@@ -46,6 +46,13 @@ Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
 
 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
 
+Exilence 道具身分參照
+
+- 在「設定 Exilence CE 唯讀快照」開啟 PoE1 身分參照來源，將可依法供個人、非商業本機使用的原始 base_items.min.json 另存，再按「匯入身分參照」。目前接受 SHA-256 4519986d3926981576ef584a907c73075e701534ca30869df7d6865a804a29f9，與雙語名稱來源的 PoE1 基底版本相同。程式只將必要的身分欄位存到私人目錄，來源及投影皆接受版本驗證。資料不隨程式分發。
+- 在開始場次前可按「檢查最新快照辨識」。分母是所選倉庫頁中實際出現在最新版快照的道具定義數。已識別數和未識別原因也會隨新快照保存在本機收益紀錄。若上游快照略過未估價道具，這些道具不在分母內。
+- 對可核對的精髓、碎片、命運卡及其他普通堆疊道具，使用快照名稱、類型文字、框型、遊戲圖示路徑與變體欄位比對完整 Metadata ID。只讀圖示路徑文字，無須下載圖示。同名且相同圖示、缺少有效圖示、變體或本機對照衝突均保留未知。已確認的既有明確對照仍適用於無參照時；參照中的疑義不會以名稱猜測。
+- 身分參照中可得到唯一特徵的樣本為 902/928 個已觀測 PoE1 行情 ID。該數字描述參照範圍。若新掉落首次出現，同一期初數量仍為未知；待相鄰快照均有可比數量及 GGG 行情才計入可比收益。
+
 雙語道具名稱及更新
 
 1. 展開首頁「雙語道具名稱」，選 PoE1 或 PoE2。用「英文來源」及「繁中來源」開啟建議版本，將依法可供個人、非商業本機使用的兩份原始 JSON 另存。PoE1 為 en.json 與 zh-Hant.json，PoE2 為 en.json 與 base_items.json。

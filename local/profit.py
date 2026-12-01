@@ -527,6 +527,11 @@ def save_snapshot(db, realm, league, sid, key, form, now, source,
         return existing['id']
     last = preceding(db, sid)
     previous = preceding(db, sid, phase=session['phase'])
+    mapping = capture.mapping if capture is not None else None
+    if mapping is not None and last:
+        last_mapping = json.loads(last['valuation']).get('exilence_mapping') or {}
+        if last_mapping.get('reference') and last_mapping['reference'] != mapping['reference']:
+            raise ValueError('Exilence 身分參照已變更，請確認尾段後另開場次')
     if source == 'auto':
         if (session['state'] != 'running' or revision != session['revision']
                 or (previous['id'] if previous else 0) != due_from):
@@ -565,6 +570,8 @@ def save_snapshot(db, realm, league, sid, key, form, now, source,
     reviewed, maps, flows = review_fields(form)
     unmapped = capture.unmapped if capture is not None else 0
     summary, priced_flows = interval(db, session, previous, items, at, flows, reviewed, unmapped=unmapped)
+    if mapping is not None:
+        summary['exilence_mapping'] = mapping
     result = db.execute("""
         INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation,phase,
                                      captured_ms,operated_at)
@@ -597,8 +604,11 @@ def review(db, realm, league, sid, snapshot_id, form):
         items = saved_items(db, snapshot_id)
         preserved = {(flow['kind'], flow['item']): json.loads(flow['price']) for flow in
                      db.execute('SELECT kind,item,price FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))}
-        unmapped = json.loads(row['valuation']).get('unmapped', 0)
+        prior_valuation = json.loads(row['valuation'])
+        unmapped = prior_valuation.get('unmapped', 0)
         summary, priced_flows = interval(db, session, previous, items, row['ts'], flows, reviewed, preserved, unmapped)
+        if 'exilence_mapping' in prior_valuation:
+            summary['exilence_mapping'] = prior_valuation['exilence_mapping']
         save_flows(db, snapshot_id, priced_flows)
         db.execute('UPDATE profit_snapshots SET reviewed=?,maps=?,valuation=? WHERE id=?',
                    (reviewed, maps, json.dumps(summary, ensure_ascii=False), snapshot_id))
@@ -671,9 +681,11 @@ def active_session(db, realm, league, include_items=True):
         session['previous'] = saved_items(db, last['id']) if last else {}
     session['has_baseline'] = previous is not None
     session['last_snapshot_id'] = last['id'] if last else 0
+    valuation = json.loads(last['valuation']) if last else {}
     session['latest'] = dict(ts=last['ts'], source=last['source'], complete=bool(last['complete']),
                              operated_at=last['operated_at'],
-                             unmapped=json.loads(last['valuation']).get('unmapped', 0)) if last else None
+                             unmapped=valuation.get('unmapped', 0),
+                             exilence_mapping=valuation.get('exilence_mapping')) if last else None
     session['remaining'] = max(0, session['cadence'] - (session['elapsed'] - previous['elapsed'])) if previous else None
     return session, unsaved_interval(row, last)
 
@@ -764,12 +776,16 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
         del trade_row['request_id']
         trades.append(trade_row)
     latest = db.execute("""
-        SELECT p.ts,p.source,p.complete,p.operated_at,json_extract(p.valuation,'$.unmapped') AS unmapped
+        SELECT p.ts,p.source,p.complete,p.operated_at,p.valuation
         FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
         WHERE s.realm=? AND s.league=? ORDER BY p.ts DESC,p.id DESC LIMIT 1
     """, (realm, league)).fetchone()
+    latest = dict(latest) if latest else None
+    if latest:
+        valuation = json.loads(latest.pop('valuation'))
+        latest.update(unmapped=valuation.get('unmapped'), exilence_mapping=valuation.get('exilence_mapping'))
     return dict(session=session, pending=pending, history=history, trades=trades,
-                latest=dict(latest) if latest else None, setup=last_setup(db, realm, league),
+                latest=latest, setup=last_setup(db, realm, league),
                 next_history=[rows[-1]['ts'], rows[-1]['sort_id']] if more_history else None,
                 next_trade=trade_rows[-1]['id'] if more_trades else None)
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -16,6 +16,7 @@ else:
     import profit_insights
     import exilence
     import item_catalog
+    import exilence_identity
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -513,10 +514,15 @@ def profit_action(action, realm, league, a):
         catalogue = local_item_names(realm)
         exact = {ident: exilence.text_identity(row['identity']) for ident, row in catalogue.items()
                  if 'identity' in row}
+        legacy_scope = {}
         for ident, row in item_catalog.builtin('poe1').items():
             en = row['en']
-            exact.setdefault(ident, (en, en, 5, 0, '', False))
-        return EXILENCE.capture(realm, league, None, at_ms, exact)
+            legacy_scope[ident] = (en, en, 5, 0, '', False)
+        reference = exilence_identity.load(storage_paths.private_root())
+        return EXILENCE.capture(realm, league, None, at_ms, exact, reference, legacy_scope=legacy_scope)
+
+    if action == 'exilence_mapping':
+        return from_exilence(None).mapping
 
     with db() as c:
         if action == 'price':
@@ -720,8 +726,14 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,7}', lengths[0]):
                 return self.reply({'error': '資料大小無效'}, 400)
             n = int(lengths[0])
-            if not 0 < n <= 2_000_000:
+            identity_import = self.path == '/profit/exilence_reference'
+            limit = exilence_identity.MAX_REFERENCE if identity_import else 2_000_000
+            if not 0 < n <= limit:
                 return self.reply({'error': '資料大小無效'}, 413)
+            if identity_import:
+                reference = exilence_identity.install(storage_paths.private_root(), self.rfile.read(n))
+                ids = item_catalog.bundled_ids('poe1')
+                return self.reply(dict(eligible=reference.potential(ids), market_total=len(ids)))
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
             if self.path == '/item-names/import':
