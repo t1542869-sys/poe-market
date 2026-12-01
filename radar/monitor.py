@@ -66,14 +66,21 @@ def connect(path):
             published_at INTEGER, observed_at INTEGER, views INTEGER);
         CREATE TABLE IF NOT EXISTS status(key TEXT PRIMARY KEY,value INTEGER);
         CREATE TABLE IF NOT EXISTS guides(id TEXT PRIMARY KEY, realm TEXT, league TEXT,
-            observed_at INTEGER, data TEXT, permitted INTEGER);
+            observed_at INTEGER, data TEXT, permitted INTEGER, available_at INTEGER);
+        CREATE TABLE IF NOT EXISTS verified_channels(id TEXT PRIMARY KEY, name TEXT, verified_at INTEGER);
+
     """)
+    if 'available_at' not in {row[1] for row in db.execute('PRAGMA table_info(guides)')}:
+        db.execute('ALTER TABLE guides ADD COLUMN available_at INTEGER')
+        db.execute('UPDATE guides SET available_at=?', (int(time.time()),))
+        db.commit()
     return db
 
 
 def expire(db, now):
     with db:
         db.execute('DELETE FROM videos WHERE observed_at<=?', (now - TTL,))
+        db.execute('DELETE FROM verified_channels WHERE verified_at<=?',(now-TTL,))
 
 
 def discover(db, channels, now, fetch, threshold=0):
@@ -89,12 +96,15 @@ def discover(db, channels, now, fetch, threshold=0):
         return 'disabled'
     try:
         channel_rows = fetch('channels', {'part':'contentDetails,snippet','id':','.join(sorted(active))}, now)
-        clips = {}
+        clips, verified = {}, []
         for official in channel_rows.get('items', []):
             channel_id = official['id']
             if channel_id not in active:
                 continue
             playlist = official['contentDetails']['relatedPlaylists']['uploads']
+            if not playlist or not isinstance(playlist,str):
+                continue
+            verified.append((channel_id,official.get('snippet',{}).get('title') or active[channel_id]['name'],now))
             data = fetch('playlistItems', {'part':'contentDetails','playlistId':playlist,'maxResults':50}, now)
             for entry in data.get('items', []):
                 item = entry['contentDetails']
@@ -127,6 +137,7 @@ def discover(db, channels, now, fetch, threshold=0):
                     continue
                 observations.append((ident, channel, title, realm, published, now, views))
         with db:
+            db.executemany('INSERT OR REPLACE INTO verified_channels VALUES(?,?,?)',verified)
             db.executemany('INSERT OR REPLACE INTO videos VALUES(?,?,?,?,?,?,?)', observations)
             db.execute("INSERT OR REPLACE INTO status VALUES('checked_at',?)", (now,))
         return 'ok'
@@ -148,7 +159,7 @@ def snapshots(db, now, realm, min_views=0):
             """, (realm, now-WINDOW, now, min_views, min_views))]
 
 
-def guide(db, data):
+def guide(db, data, received=None):
     fields = ('id','realm','league','patch','observed_at','source_url','evidence','build','claims')
     record = {key:data[key] for key in fields}
     url = urlsplit(record['source_url'])
@@ -165,7 +176,7 @@ def guide(db, data):
                 or not claim.get('id') or not claim.get('evidence')):
             raise ValueError('道具或詞綴須保留來源證據及需求角色')
         claims.append({key:claim[key] for key in
-                       ('id','kind','role','evidence','variant','slot','base','affixes','confidence') if key in claim})
+                       ('id','kind','role','evidence','variant','slot','base','affixes','confidence','relation','related_item_id') if key in claim})
     record['claims'] = claims
     record['source_type'] = 'authorized_guide'
     record['published_at'] = data.get('published_at')
@@ -175,10 +186,21 @@ def guide(db, data):
         previous = db.execute('SELECT data FROM guides WHERE id=?', (record['id'],)).fetchone()
         if previous and previous[0] != full:
             raise ValueError('同來源事件 ID 的內容有異')
-        db.execute('INSERT OR IGNORE INTO guides VALUES(?,?,?,?,?,?)',
+        db.execute('INSERT OR IGNORE INTO guides VALUES(?,?,?,?,?,?,?)',
                    (record['id'],record['realm'],record['league'],record['observed_at'],full,
-                    data.get('public_aggregation_allowed') is True))
+                    data.get('public_aggregation_allowed') is True,
+                    max(record['observed_at'],int(time.time()) if received is None else received)))
     return record
+
+
+def guides_as_of(db, realm, league, now, public_only=True, limit=100):
+    rows = db.execute("""
+        SELECT data,permitted,available_at FROM guides
+        WHERE realm=? AND league=? AND available_at<=? AND (NOT ? OR permitted)
+        ORDER BY observed_at DESC LIMIT ?
+    """,(realm,league,now,public_only,limit))
+    return [dict(json.loads(data),public_aggregation_allowed=bool(permitted),available_at=available)
+            for data,permitted,available in rows]
 
 
 def compare_guide(event, series):

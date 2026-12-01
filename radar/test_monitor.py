@@ -63,3 +63,22 @@ class RadarTest(unittest.TestCase):
         self.assertEqual({r['quantity_field'] for r in rows},{'units','listing_count'})
         self.assertIsNone(rows[0]['windows'][0]['after'])
         self.assertIsNone(rows[1]['windows'][0]['before'])
+
+    def test_private_schedule_no_key_expiry_and_shared_guide_contract(self):
+        import tempfile
+        from pathlib import Path
+        from radar.schedule import tick
+        from radar.monitor import guides_as_of
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(tick(root,{'enabled':True},NOW)['status'],'not_configured')
+            with connect(root/'radar.sqlite3') as db:
+                db.execute("INSERT INTO videos VALUES('old','channel','sample','poe1',?,?,12)",(NOW-TTL,NOW-TTL))
+                guide(db,dict(id='lawful',realm='poe1',league='L',patch='p',observed_at=NOW,
+                              source_url='https://example.org/data',evidence='test',build='B',claims=[],
+                              public_aggregation_allowed=True),received=NOW+10)
+                self.assertEqual(guides_as_of(db,'poe1','L',NOW),[])
+                self.assertEqual(guides_as_of(db,'poe1','L',NOW+10)[0]['available_at'],NOW+10)
+            tick(root,{},NOW)
+            with connect(root/'radar.sqlite3') as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM videos').fetchone()[0],0)
