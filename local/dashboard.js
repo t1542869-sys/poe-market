@@ -99,7 +99,7 @@ async function load(reset = false, publicOnly = false) {
   try {
     const q = new URLSearchParams({
       realm: $('realm').value, league: $('league').value, quote: reset ? '' : (d.quote || ''),
-      series: '0', view: publicOnly ? 'context' : page,
+      series: '0', view: publicOnly && page !== 'overview' ? 'context' : page,
     });
     const res = await fetch('/data?' + q);
     if (!res.ok) throw Error('讀取本機資料失敗');
@@ -113,6 +113,7 @@ async function load(reset = false, publicOnly = false) {
     }
     if (publicOnly) {
       Object.assign(d, {market_feed: incoming.market_feed, status: incoming.status, enabled: incoming.enabled});
+      if (page === 'overview') d.summary = incoming.summary;
     } else {
       d = incoming;
       $('league').value = d.league;
@@ -125,7 +126,7 @@ async function load(reset = false, publicOnly = false) {
       if (page === 'profit' || page === 'research') render();
       window.loadProfit?.(d.realm, d.league, page);
     }
-    window.moduleContext?.(d.realm, d.league, page);
+    window.moduleContext?.(d.realm, d.league, d.market_feed.latest_hour);
     window.exchangeContext?.(d.realm, d.league, d.market_feed.latest_hour);
   } catch (error) {
     if (revision === loadRevision) $('msg').textContent = error.message;

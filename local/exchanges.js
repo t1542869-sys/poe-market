@@ -10,6 +10,7 @@
   const price = number => number != null && Math.abs(number) < 0.000001 ? number.toPrecision(4) : quantity(number);
   const percentage = number => fmt(number, 4) + '%';
   const order = ids => [...ids].sort((a, b) => label(a).localeCompare(label(b), 'zh-Hant'));
+  const clearManualResult = () => { $('arbManualResult').textContent = ''; };
 
   function rateRows(data) {
     const latest = data.history.at(-1);
@@ -47,7 +48,7 @@
   function manual(selected) {
     path = selected;
     $('arbManual').hidden = false;
-    $('arbManualResult').textContent = '';
+    clearManualResult();
     $('arbGold').value = '';
     $('arbLegs').replaceChildren(...selected.slice(0, -1).map((id, index) => {
       const group = document.createElement('div');
@@ -144,7 +145,11 @@
 
   $('rateFrom').onchange = $('rateTo').onchange = refresh;
   $('arbStart').onchange = $('arbSort').onchange = $('arbFilter').onclick = refresh;
-  $('arbAmount').oninput = arbitrationRows;
+  $('arbAmount').oninput = () => {
+    clearManualResult();
+    arbitrationRows();
+  };
+  $('arbLegs').oninput = $('arbGold').oninput = clearManualResult;
   window.showExchangePage = next => {
     route = next;
     revision++;

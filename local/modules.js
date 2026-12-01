@@ -417,15 +417,17 @@
     $('moduleImport').hidden = true;
   };
 
-  window.moduleContext = (realm, league) => {
-    const hour = page === 'overview' ? d.market_feed.latest_hour : null;
+  window.moduleContext = (realm, league, latestHour) => {
+    const followsMarket = page === 'overview' || route === 'market' || route === 'watch';
+    const hour = followsMarket ? latestHour : null;
     const nextKey = JSON.stringify([realm, league, hour]);
     if (contextKey === nextKey) return;
+    const sameView = contextKey && state.realm === realm && state.league === league;
     contextKey = nextKey;
-    Object.assign(state, {realm, league, offset: 0, scope: null});
+    if (!sameView) Object.assign(state, {realm, league, offset: 0, scope: null});
     if (page === 'overview') overviewWatch();
     else if (page === 'settings') loadHealth();
-    else refresh();
+    else if (!sameView || $('moduleName').value === 'market') refresh();
   };
   $('moduleName').onchange=()=>{state.offset=0;refresh();};
   $('moduleLoad').onclick=()=>{state.offset=0;refresh();};
