@@ -72,6 +72,20 @@ D</textarea>
       <div id="pTabs"></div>
       <small>選擇自動讀取的倉庫頁後，每行需填「市場 ID | GGG 英文 baseType」。例如 C | Chaos Orb。未選倉庫頁可手動或匯入 CSV。讀取期間請避免在各頁之間移動道具。</small>
     </div>
+    <details id="pExilenceSetup" hidden>
+      <summary>設定 Exilence CE 唯讀快照</summary>
+      <p id="pExilenceStatus" role="status"></p>
+      <label><input id="pExilenceAck" type="checkbox"> 我同意 Exilence CE 自身向其服務傳送快照</label>
+      <label>資料庫路徑（選填） <input id="pExilencePath" placeholder="留白使用已儲存或預設位置"></label>
+      <button id="pExilenceInspect">讀取目前聯盟的設定檔</button>
+      <div id="pExilenceScope" hidden>
+        <label>設定檔 <select id="pExilenceProfile"></select></label>
+        <div id="pExilenceTabs"></div>
+        <label>下次一起啟動的執行檔（選填） <input id="pExilenceExecutable"></label>
+        <button id="pExilenceSave">儲存並使用此來源</button>
+      </div>
+    </details>
+    <label id="pExilenceChoice" hidden><input id="pFromExilence" type="checkbox"> 以 Exilence CE 最新快照建立基準</label>
     <button id="pStart">開始統計</button>
   </div>
   <div id="pActive" hidden>
@@ -88,6 +102,7 @@ D</textarea>
     </div>
     <div id="pCapture">
       <h4 id="pSnapshotHeading">儲存快照</h4>
+      <div id="pManualCapture">
       <p class="muted">填 0 表示已確認為零，留白表示未知。人工單價只在缺少可用市場價時採用，單位為本場計價幣。</p>
       <button id="pReuse">帶入上期數量</button>
       <label>CSV <input id="pFile" type="file" accept=".csv,text/csv"></label>
@@ -97,6 +112,7 @@ D</textarea>
         <thead><tr><th>監控道具</th><th>數量</th><th>人工單價（選填）</th></tr></thead>
         <tbody id="pQuantities"></tbody>
       </table></div>
+      </div>
       <div id="pEntryReview" hidden>
         <label>區間場數 <input id="pMaps" type="number" min="0" max="100000" value="0"></label>
         <label><input id="pReviewed" type="checkbox"> 已核對所有變動，沒有買賣或換幣</label>

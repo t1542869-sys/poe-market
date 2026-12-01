@@ -9,7 +9,7 @@
     'Metadata/Items/Currency/CurrencyRerollRare': 'Chaos Orb',
     'Metadata/Items/Currency/CurrencyModValues': 'Divine Orb',
   };
-  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', unsaved: '未快照'};
+  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', exilence: 'Exilence CE（本機）', unsaved: '未快照'};
   const classifications = {
     baseline: '期初基準', incomplete: '數量或估價缺失', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
     unsnapped: '待快照・未統計', discarded: '已結束・尾段未統計', unbaselined: '已結束・無期初快照',
@@ -116,6 +116,9 @@
       setupApplied: false});
     $('pContext').textContent = (realm === 'poe2' ? 'PoE2' : 'PoE1') + ' ／ ' + (league || '請先輸入聯盟並切換');
     $('pTabs').replaceChildren();
+    $('pFromExilence').checked = false;
+    $('pExilenceAck').checked = false;
+    show('pExilenceScope', false);
     show('pDetail', false);
     show('pActive', false);
     show('pNew', false);
@@ -155,6 +158,9 @@
     $('pLogout').disabled = !oauth.configured;
     $('pOAuthState').textContent = status + (oauth.retry_at * 1000 > Date.now() ? ' 暫停至 ' + timeAt(oauth.retry_at) : '');
     show('pStashChoices', state.realm === 'poe1' && oauth.connected);
+    show('pExilenceSetup', state.realm === 'poe1' && !!state.league);
+    $('pExilenceStatus').textContent = data.exilence_status || '可在此選擇本機 PoE1 設定檔與倉庫頁。';
+    show('pExilenceChoice', data.exilence);
     show('pNew', !session);
     show('pActive', !!session);
     const latest = session?.latest || data.latest;
@@ -162,7 +168,10 @@
     $('pLatest').textContent = [
       activeState,
       latest ? '最近快照 ' + timeAt(latest.ts) + ' ／ ' + sources[latest.source] +
-        ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') : '尚未儲存快照',
+        ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') +
+        (latest.operated_at == null ? '' : ' ／ 操作 ' + timeAt(latest.operated_at) +
+          ' ／ 操作時間差 ' + (latest.operated_at - latest.ts) + ' 秒') :
+        '尚未儲存快照',
     ].join(' ｜ ');
     if (!state.setupApplied) {
       state.setupApplied = true;
@@ -197,7 +206,10 @@
     if (!session) return;
     const running = session.state === 'running';
     const auto = session.tabs.length > 0;
-    $('pSession').textContent = [session.strategy, session.scope, session.quote, auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
+    $('pEnd').textContent = session.exilence_scope ? '結束統計' : '略過末段並結束';
+    $('pSession').textContent = [session.strategy, session.scope, session.quote,
+      session.exilence_scope ? 'Exilence CE 近似快照' : auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
+    show('pManualCapture', !session.exilence_scope);
     show('pPause', running);
     show('pResume', !running);
     show('pCapture', running);
@@ -207,6 +219,8 @@
     $('pBoundaryHint').textContent = running
       ? '休息前可儲存快照並暫停，留下本段收益；直接暫停會把未保存的時間列為未統計。更換監控範圍請另開場次。'
       : '繼續後請先拍新基準，再開始刷圖。休息時的庫存增減會留在新基準；買賣可另登記為真實交易。';
+    if (session.exilence_scope) $('pBoundaryHint').textContent =
+      '開始、繼續及快照操作會讀取本機最近一次已完成的 Exilence 快照。上次快照已使用時請等下一筆。';
     $('pSnapshotHeading').textContent = session.has_baseline ? '儲存區間快照' :
       session.phase ? '建立恢復後的新基準' : '建立期初快照';
     renderFinishOptions();
@@ -232,11 +246,13 @@
     if (!session) return;
     const ending = !$('pFinishPanel').hidden;
     show('pSavePause', !ending && session.has_baseline);
-    show('pSaveEnd', session.has_baseline && session.state === 'running');
+    show('pSaveEnd', session.has_baseline && session.state === 'running' && (!session.exilence_scope || ending));
     if (!ending) return;
     const minutes = fmt((state.data.pending?.seconds || 0) / 60);
     const tail = '目前未快照的有效時間為 ' + minutes + ' 分鐘。略過時會保留為未統計。';
-    $('pFinishHint').textContent = session.has_baseline
+    $('pFinishHint').textContent = session.exilence_scope && session.has_baseline
+      ? '有較新的 Exilence 快照時可重新儲存，或確認略過尾段。' + tail
+      : session.has_baseline
       ? '請填期末數量，再按「儲存最後快照並結束」。' + tail
       : (session.last_snapshot_id ? '本段尚無恢復後的新基準。' : '場次尚無期初快照，無法計算收益。') + tail;
   }
@@ -298,7 +314,8 @@
         const category = v.state === 'baseline' ? (row.phase ? '恢復後新基準' : '期初基準') +
           (row.seconds ? '・前段未統計' : '') : classifications[v.state];
         return [
-          timeAt(row.ts), row.strategy + ' ／ ' + sources[row.source], category,
+          timeAt(row.ts), row.strategy + ' ／ ' + sources[row.source],
+          category + (v.known_net == null ? '' : '・已知部分收益 ' + drawValue(v.known_net, coin)),
           `${duration(row.seconds)} / ${row.id == null ? '—' : row.maps}`, drawValue(v.net, coin),
           drawValue(v.net == null || !row.seconds ? null : v.net * 3600 / row.seconds, coin),
           drawValue(v.net == null || !row.maps ? null : v.net / row.maps, coin),
@@ -420,6 +437,10 @@
     const v = result.valuation;
     const warnings = [...new Set([...v.unknown, ...v.unpriced, ...v.missing])];
     $('pDetailTime').textContent = timeAt(row.ts) + ' ｜ ' + row.scope +
+      (result.operated_at == null ? '' : ' ｜ 操作 ' + timeAt(result.operated_at) +
+        ' ｜ 時差 ' + (result.operated_at - row.ts) + ' 秒') +
+      (v.state === 'incomplete' ? ' ｜ 可比道具 ' + v.comparable + '／' + v.total +
+        (v.known_net == null ? '' : ' ｜ 已知部分收益 ' + drawValue(v.known_net, row.quote)) : '') +
       (warnings.length ? ' ｜ 缺失或不可比 ' + warnings.map(itemName).join('、') : '');
     const items = Object.entries(result.items).map(([item, value]) => {
       const reference = v.references[item];
@@ -491,17 +512,67 @@
     if (field.value.split('\n').some(line => line.split('|')[0].trim() === id)) return;
     field.value = [field.value.trim(), id].filter(Boolean).join('\n');
   });
+  let exilenceProfiles = [];
+  let savedExilenceTabs = [];
+  function drawExilenceTabs() {
+    const profile = exilenceProfiles.find(row => row.id === $('pExilenceProfile').value);
+    $('pExilenceTabs').replaceChildren(...(profile?.tabs || []).map(tab => {
+      const label = document.createElement('label');
+      const field = Object.assign(document.createElement('input'), {
+        type: 'checkbox', value: tab.id, checked: !savedExilenceTabs.length || savedExilenceTabs.includes(tab.id),
+      });
+      label.append(field, document.createTextNode(' ' + tab.name));
+      return label;
+    }));
+  }
+  $('pExilenceProfile').onchange = () => { savedExilenceTabs = []; drawExilenceTabs(); };
+  const exilenceForm = () => ({database: $('pExilencePath').value.trim(),
+    acknowledge_upload: $('pExilenceAck').checked});
+  bind('pExilenceInspect', async () => {
+    show('pExilenceScope', false);
+    const league = state.league;
+    const result = await send('exilence_inspect', exilenceForm());
+    if (state.realm !== 'poe1' || state.league !== league) return;
+    if (!result.profiles.length) throw Error('此聯盟沒有可用的設定檔，請先在 Exilence 配置倉庫頁。');
+    exilenceProfiles = result.profiles;
+    $('pExilenceProfile').replaceChildren(...exilenceProfiles.map(row => new Option(row.name, row.id)));
+    const saved = exilenceProfiles.some(row => row.id === result.saved_profile);
+    if (saved) $('pExilenceProfile').value = result.saved_profile;
+    savedExilenceTabs = saved ? result.saved_tabs : [];
+    $('pExilenceExecutable').value = result.saved_executable;
+    drawExilenceTabs();
+    show('pExilenceScope', true);
+  });
+  bind('pExilenceSave', async () => {
+    await resync('exilence_setup', {...exilenceForm(), profile: $('pExilenceProfile').value,
+      tabs: Array.from($('pExilenceTabs').querySelectorAll('input:checked'), field => field.value),
+      executable: $('pExilenceExecutable').value.trim()}, '已儲存 Exilence 設定');
+    if (state.data?.exilence) $('pFromExilence').checked = true;
+    $('pExilenceSetup').open = false;
+  });
   bind('pStart', async () => {
-    const tabs = Array.from($('pTabs').querySelectorAll('input:checked'), input => input.value);
+    const exilence = !$('pExilenceChoice').hidden && $('pFromExilence').checked;
+    const tabs = exilence ? [] : Array.from($('pTabs').querySelectorAll('input:checked'), input => input.value);
     await resync('start', {tabs, items: $('pItems').value, strategy: $('pStrategy').value,
-      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value}, '開始計時');
+      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value, exilence}, '開始計時');
   });
   for (const [id, action, label] of [
     ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時，請先建立新基準'],
   ]) {
     bind(id, () => resync(action, {session_id: state.data.session.id}, label));
   }
-  bind('pEnd', () => {
+  bind('pEnd', async () => {
+    const session = state.data.session;
+    if (session.exilence_scope && session.state === 'running' && session.has_baseline) {
+      try {
+        await saveSnapshot('end');
+        return;
+      } catch (error) {
+        show('pFinishPanel', true);
+        renderFinishOptions();
+        throw error;
+      }
+    }
     show('pFinishPanel', true);
     renderFinishOptions();
   });
@@ -559,8 +630,8 @@
       if (!state.snapshotKey || state.snapshotKey.finish !== finish) state.snapshotKey = {finish, id: key()};
       const fields = {session_id: session.id, key: state.snapshotKey.id, finish,
         expected_phase: session.phase, expected_snapshot: session.last_snapshot_id};
-      if (state.csv !== null) fields.csv = state.csv;
-      else {
+      if (!session.exilence_scope && state.csv !== null) fields.csv = state.csv;
+      else if (!session.exilence_scope) {
         fields.values = Object.fromEntries(Array.from($('pQuantities').rows, row => {
           const [quantity, price] = row.querySelectorAll('input');
           return [row.dataset.item, {quantity: quantity.value, price: price.value}];

@@ -18,7 +18,7 @@ MAX_TICK_GAP = 20
 MAX_ITEMS = 200
 MAX_UNITS = 2**53 - 1
 MAX_PRICE = 1e18
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def migrate(db, now):
@@ -29,6 +29,12 @@ def migrate(db, now):
         migrate_initial(db, now)
     if version < 2:
         migrate_boundaries(db)
+    if version < 3:
+        with write(db):
+            db.execute('ALTER TABLE profit_sessions ADD COLUMN exilence_scope TEXT')
+            db.execute('ALTER TABLE profit_snapshots ADD COLUMN captured_ms INTEGER')
+            db.execute('ALTER TABLE profit_snapshots ADD COLUMN operated_at INTEGER')
+            db.execute('PRAGMA user_version = 3')
 
 
 def migrate_initial(db, now):
@@ -188,14 +194,9 @@ def session_row(db, sid, realm, league):
     return session
 
 
-def start(db, realm, league, form, now):
-    league = text(league)
-    quote = form['quote']
-    cadence = integer(form['cadence'])
-    if realm not in ('poe1', 'poe2') or quote not in COINS or cadence not in (15, 30):
-        raise ValueError('遊戲、計價幣或提醒間隔無效')
+def parse_items(raw_items):
     items = {}
-    for line in text(form['items'], 40_000).splitlines():
+    for line in text(raw_items, 40_000).splitlines():
         if not line.strip():
             continue
         raw, _, match = line.partition('|')
@@ -205,12 +206,24 @@ def start(db, realm, league, form, now):
         items[item] = text(match, required=False)
     if not 1 <= len(items) <= MAX_ITEMS:
         raise ValueError(f'請選擇 1 至 {MAX_ITEMS} 種道具')
+    return items
+
+
+def start(db, realm, league, form, now, capture=None):
+    league = text(league)
+    quote = form['quote']
+    cadence = integer(form['cadence'])
+    if realm not in ('poe1', 'poe2') or quote not in COINS or cadence not in (15, 30):
+        raise ValueError('遊戲、計價幣或提醒間隔無效')
+    items = parse_items(form['items'])
     tabs = form.get('tabs', [])
     if (not isinstance(tabs, list) or len(tabs) > 8
             or any(not isinstance(t, str) or not re.fullmatch(r'[0-9a-f]{10}(?:/[0-9a-f]{10})?', t) for t in tabs)
             or len(set(tabs)) != len(tabs)
             or any('/' in tab and tab.split('/')[0] in tabs for tab in tabs)):
         raise ValueError('請選擇最多 8 個互不重疊的倉庫頁')
+    if capture is not None and (tabs or realm != 'poe1'):
+        raise ValueError('Exilence 場次僅供 PoE1，來源須一致')
     if tabs and (realm != 'poe1' or not all(items.values()) or len(set(items.values())) != len(items)):
         raise ValueError('PoE1 自動讀取需要為每種道具指定唯一的官方英文 baseType')
     with write(db):
@@ -218,13 +231,17 @@ def start(db, realm, league, form, now):
         try:
             result = db.execute("""
                 INSERT INTO profit_sessions(realm,league,quote,strategy,scope,items,tabs,cadence,
-                                            created_at,state,clock_at)
-                VALUES(?,?,?,?,?,?,?,?,?,'running',?)
+                                            created_at,state,clock_at,exilence_scope)
+                VALUES(?,?,?,?,?,?,?,?,?,'running',?,?)
             """, (realm, league, quote, text(form['strategy']), text(form['scope']),
-                  json.dumps(items, ensure_ascii=False), json.dumps(sorted(tabs)), cadence * 60, now, now))
+                  json.dumps(items, ensure_ascii=False), json.dumps(sorted(tabs)), cadence * 60, now, now,
+                  capture.scope if capture is not None else None))
         except sqlite3.IntegrityError:
             raise ValueError('請先暫停正在計時的場次，或結束同聯盟的既有場次') from None
-        return result.lastrowid
+        sid = result.lastrowid
+        if capture is not None:
+            save_snapshot(db, realm, league, sid, '', {}, now, 'exilence', capture=capture)
+        return sid
 
 
 def set_session_state(db, row, state, now):
@@ -241,7 +258,7 @@ def set_session_state(db, row, state, now):
         raise ValueError('請先暫停其他正在計時的場次') from None
 
 
-def transition(db, realm, league, sid, action, now, discard=False):
+def transition(db, realm, league, sid, action, now, discard=False, capture=None):
     with write(db):
         advance(db, now)
         row = session_row(db, sid, realm, league)
@@ -257,7 +274,12 @@ def transition(db, realm, league, sid, action, now, discard=False):
                 raise ValueError('尚無期初快照，請先建立基準或明確略過快照後結束')
             if last['elapsed'] < row['elapsed']:
                 raise ValueError('仍有未快照的有效時間，請儲存最後快照或確認略過')
+        if action == 'resume' and row['exilence_scope']:
+            if capture is None or capture.captured_ms <= (row['stopped_at'] or 0) * 1000:
+                raise ValueError('請等待暫停後的下一筆 Exilence 快照，再繼續統計')
         set_session_state(db, row, state, now)
+        if capture is not None:
+            save_snapshot(db, realm, league, sid, '', {}, now, 'exilence', capture=capture)
 
 
 def market_leg(db, realm, league, item, quote, at):
@@ -381,7 +403,7 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
         summary['covered_values'][item] = {'quantity': quantity_value, 'change': hold_value}
 
     priced_flows = []
-    external, costs, inside = [], [], []
+    external, covered_external, costs, inside = [], [], [], []
     flow_missing = False
     preserved_prices = preserved_prices or {}
     for flow in flows:
@@ -408,7 +430,10 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
             elif kind == 'outside_cost':
                 costs.append(units * value)
             else:
-                external.append(units * value * (1 if kind == 'in' else -1))
+                movement = units * value * (1 if kind == 'in' else -1)
+                external.append(movement)
+                if item in base_prices:
+                    covered_external.append(movement)
         priced_flows.append((kind, item, units, text(flow.get('note', ''), required=False), price))
 
     has_trades = db.execute("""
@@ -426,12 +451,15 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
         state = 'unclassified'
     else:
         state = 'farming'
+    known_net = (qty_value - math.fsum(covered_external) - math.fsum(costs)
+                 if state == 'incomplete' and reviewed and not has_trades and comparable else None)
     summary.update(state=state, comparable=comparable, total=len(coverage_items),
                    quantity=qty_value, change=holding, asset=qty_value + holding if holding is not None else None,
                    external=net_external, outside_cost=outside,
                    inside_cost=None if any(f[0] == 'inside_cost' and f[4]['value'] is None for f in priced_flows)
                    else math.fsum(inside),
                    net=qty_value - net_external - outside if state == 'farming' else None,
+                   known_net=known_net,
                    missing=sorted(set(missing)))
     return summary, priced_flows
 
@@ -455,52 +483,74 @@ def review_fields(form):
     return reviewed, maps, flows
 
 
-def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=None, revision=None):
+def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=None, revision=None, capture=None):
+    with write(db):
+        advance(db, now)
+        return save_snapshot(db, realm, league, sid, key, form, now, source, due_from, revision, capture)
+
+
+def save_snapshot(db, realm, league, sid, key, form, now, source,
+                  due_from=None, revision=None, capture=None):
     finish = form.get('finish')
     if finish not in (None, 'pause', 'end') or (finish and source == 'auto'):
         raise ValueError('快照操作無效')
-    with write(db):
-        advance(db, now)
-        session = session_row(db, sid, realm, league)
-        existing = db.execute('SELECT id FROM profit_snapshots WHERE session_id=? AND request_id=?',
-                              (sid, key)).fetchone()
-        if existing:
-            return existing['id']
-        last = preceding(db, sid)
-        previous = preceding(db, sid, phase=session['phase'])
-        if source == 'auto':
-            if (session['state'] != 'running' or revision != session['revision']
-                    or (previous['id'] if previous else 0) != due_from):
-                return None
-            if previous and session['elapsed'] - previous['elapsed'] < session['cadence']:
-                return None
-        if session['state'] != 'running':
-            raise ValueError('場次已結束' if session['state'] == 'ended' else '請先繼續計時，再建立新基準')
-        if ('expected_phase' in form and form['expected_phase'] != session['phase']
-                or 'expected_snapshot' in form and form['expected_snapshot'] != (last['id'] if last else 0)):
-            raise ValueError('場次或上一筆快照已更新，請核對本段後再儲存')
-        if finish and previous is None:
-            raise ValueError('尚無本段的期初快照，請先建立基準')
-        if (previous and session['elapsed'] <= previous['elapsed']) or (last and now < last['ts']):
-            raise ValueError('本區間尚無新增有效時間，請先繼續計時')
-        items = item_values(db, session, form, source, now)
-        reviewed, maps, flows = review_fields(form)
-        summary, priced_flows = interval(db, session, previous, items, now, flows, reviewed)
-        result = db.execute("""
-            INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation,phase)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
-        """, (sid, now, session['elapsed'], source, key, not summary['unknown'], reviewed, maps,
-              json.dumps(summary, ensure_ascii=False), session['phase']))
-        snapshot_id = result.lastrowid
-        db.executemany('INSERT INTO profit_items VALUES(?,?,?,?)', [
-            (snapshot_id, item, row['units'], json.dumps(row['price'], ensure_ascii=False))
-            for item, row in items.items()
-        ])
-        save_flows(db, snapshot_id, priced_flows)
-        db.execute('UPDATE profit_sessions SET retry_at=NULL, status=NULL WHERE id=?', (sid,))
-        if finish:
-            set_session_state(db, session, 'paused' if finish == 'pause' else 'ended', now)
-        return snapshot_id
+    session = session_row(db, sid, realm, league)
+    using_exilence = capture is not None
+    if using_exilence != bool(session['exilence_scope']) or using_exilence != (source == 'exilence'):
+        raise ValueError('此場次須沿用原本的快照來源')
+    at = now
+    captured_ms = operated_at = None
+    if capture is not None:
+        if session['exilence_scope'] != capture.scope:
+            raise ValueError('Exilence 設定檔、倉庫或道具範圍已變更，請另開場次')
+        captured_ms, operated_at = capture.captured_ms, now
+        at = captured_ms // 1000
+        key = f'exilence-{capture.id}'
+        form = dict(form, values=capture.values)
+    existing = db.execute('SELECT id FROM profit_snapshots WHERE session_id=? AND request_id=?',
+                          (sid, key)).fetchone()
+    if existing:
+        if capture is not None:
+            raise ValueError('此筆 Exilence 快照已使用，請等待下一筆')
+        return existing['id']
+    last = preceding(db, sid)
+    previous = preceding(db, sid, phase=session['phase'])
+    if source == 'auto':
+        if (session['state'] != 'running' or revision != session['revision']
+                or (previous['id'] if previous else 0) != due_from):
+            return None
+        if previous and session['elapsed'] - previous['elapsed'] < session['cadence']:
+            return None
+    if session['state'] != 'running':
+        raise ValueError('場次已結束' if session['state'] == 'ended' else '請先繼續計時，再建立新基準')
+    if ('expected_phase' in form and form['expected_phase'] != session['phase']
+            or 'expected_snapshot' in form and form['expected_snapshot'] != (last['id'] if last else 0)):
+        raise ValueError('場次或上一筆快照已更新，請核對本段後再儲存')
+    if finish and previous is None:
+        raise ValueError('尚無本段的期初快照，請先建立基準')
+    if capture is not None and last and captured_ms <= last['captured_ms']:
+        raise ValueError('Exilence 快照時間須晚於上一筆')
+    if (previous and session['elapsed'] <= previous['elapsed']) or (last and at < last['ts']):
+        raise ValueError('本區間尚無新增有效時間，請先繼續計時')
+    items = item_values(db, session, form, source, at)
+    reviewed, maps, flows = review_fields(form)
+    summary, priced_flows = interval(db, session, previous, items, at, flows, reviewed)
+    result = db.execute("""
+        INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation,phase,
+                                     captured_ms,operated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (sid, at, session['elapsed'], source, key, not summary['unknown'], reviewed, maps,
+          json.dumps(summary, ensure_ascii=False), session['phase'], captured_ms, operated_at))
+    snapshot_id = result.lastrowid
+    db.executemany('INSERT INTO profit_items VALUES(?,?,?,?)', [
+        (snapshot_id, item, row['units'], json.dumps(row['price'], ensure_ascii=False))
+        for item, row in items.items()
+    ])
+    save_flows(db, snapshot_id, priced_flows)
+    db.execute('UPDATE profit_sessions SET retry_at=NULL, status=NULL WHERE id=?', (sid,))
+    if finish:
+        set_session_state(db, session, 'paused' if finish == 'pause' else 'ended', now)
+    return snapshot_id
 
 
 def review(db, realm, league, sid, snapshot_id, form):
@@ -559,7 +609,7 @@ def automatic_failure(db, sid, message, retry_at):
 
 def scope_key(session):
     return json.dumps([session['scope'], sorted(json.loads(session['items'])),
-                       json.loads(session['tabs'])], ensure_ascii=False)
+                       json.loads(session['tabs']), session['exilence_scope']], ensure_ascii=False)
 
 
 def unsaved_interval(session, last):
@@ -588,14 +638,15 @@ def active_session(db, realm, league):
     session['previous'] = saved_items(db, last['id']) if last else {}
     session['has_baseline'] = previous is not None
     session['last_snapshot_id'] = last['id'] if last else 0
-    session['latest'] = dict(ts=last['ts'], source=last['source'], complete=bool(last['complete'])) if last else None
+    session['latest'] = dict(ts=last['ts'], source=last['source'], complete=bool(last['complete']),
+                             operated_at=last['operated_at']) if last else None
     session['remaining'] = max(0, session['cadence'] - (session['elapsed'] - previous['elapsed'])) if previous else None
     return session, unsaved_interval(row, last)
 
 
 def last_setup(db, realm, league):
     row = db.execute("""
-        SELECT strategy,scope,quote,cadence,items,tabs FROM profit_sessions
+        SELECT strategy,scope,quote,cadence,items,tabs,exilence_scope FROM profit_sessions
         WHERE realm=? AND league=? ORDER BY id DESC LIMIT 1
     """, (realm, league)).fetchone()
     if row is None:
@@ -603,11 +654,11 @@ def last_setup(db, realm, league):
     snapshot = db.execute("""
         SELECT p.id FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
         WHERE s.realm=? AND s.league=? AND s.strategy=? AND s.scope=? AND s.quote=?
-          AND s.items=? AND s.tabs=?
+          AND s.items=? AND s.tabs=? AND s.exilence_scope IS ?
           AND EXISTS (SELECT 1 FROM profit_flows f WHERE f.snapshot_id=p.id
                       AND f.kind IN ('inside_cost','outside_cost'))
         ORDER BY p.id DESC LIMIT 1
-    """, (realm, league, row['strategy'], row['scope'], row['quote'], row['items'], row['tabs'])).fetchone()
+    """, (realm, league, row['strategy'], row['scope'], row['quote'], row['items'], row['tabs'], row['exilence_scope'])).fetchone()
     costs = [dict(flow) for flow in db.execute("""
         SELECT kind,item,units FROM profit_flows WHERE snapshot_id=?
         AND kind IN ('inside_cost','outside_cost')
@@ -627,14 +678,14 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
     rows = db.execute("""
         WITH records AS (
             SELECT p.id AS sort_id,p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,p.phase,
-                   s.strategy,s.scope,s.quote,s.items,s.tabs,
+                   s.strategy,s.scope,s.quote,s.items,s.tabs,s.exilence_scope,
                    p.elapsed-COALESCE((SELECT prior.elapsed FROM profit_snapshots prior WHERE prior.session_id=s.id
                                       AND prior.id<p.id ORDER BY prior.id DESC LIMIT 1),0) AS seconds
             FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
             WHERE s.realm=? AND s.league=? AND (p.ts,p.id)<(?,?)
             UNION ALL
             SELECT -s.id,NULL,s.id,COALESCE(s.stopped_at,s.ended_at,s.created_at),
-                   s.elapsed,0,NULL,'unsaved',NULL,s.phase,s.strategy,s.scope,s.quote,s.items,s.tabs,
+                   s.elapsed,0,NULL,'unsaved',NULL,s.phase,s.strategy,s.scope,s.quote,s.items,s.tabs,s.exilence_scope,
                    s.elapsed-COALESCE(p.elapsed,0)
             FROM profit_sessions s LEFT JOIN profit_snapshots p ON p.id=(
                 SELECT last.id FROM profit_snapshots last WHERE last.session_id=s.id ORDER BY last.id DESC LIMIT 1)
@@ -659,6 +710,8 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
             valuation = json.loads(row['valuation'])
             record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
                                    'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
+            if valuation.get('known_net') is not None:
+                record['valuation']['known_net'] = valuation['known_net']
         record['scope_key'] = scope_key(record)
         del record['items'], record['tabs']
         history.append(record)
@@ -677,7 +730,7 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
         del trade_row['request_id']
         trades.append(trade_row)
     latest = db.execute("""
-        SELECT p.ts,p.source,p.complete FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
+        SELECT p.ts,p.source,p.complete,p.operated_at FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
         WHERE s.realm=? AND s.league=? ORDER BY p.ts DESC,p.id DESC LIMIT 1
     """, (realm, league)).fetchone()
     return dict(session=session, pending=pending, history=history, trades=trades,
@@ -695,4 +748,5 @@ def detail(db, realm, league, sid, snapshot_id):
              db.execute('SELECT kind,item,units,note,price FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))]
     return dict(items=saved_items(db, snapshot_id), flows=flows, reviewed=bool(row['reviewed']),
                 maps=row['maps'], valuation=json.loads(row['valuation']),
+                operated_at=row['operated_at'], captured_ms=row['captured_ms'],
                 baseline=preceding(db, sid, snapshot_id, phase=row['phase']) is None)

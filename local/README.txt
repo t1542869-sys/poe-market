@@ -31,4 +31,17 @@ PoE1 官方倉庫授權
 - 開啟刷圖收益時帶入同遊戲與聯盟的上次策略及範圍。建立基準後可在最後一筆快照直接結束。帶入上次耗材後請確認本段用量。
 - 展開「策略比較與現價重估」時讀取本機快照，以同遊戲、聯盟、計價幣及監控範圍分組。已核對的歷史費率以總淨收益除以對應時間。現價情境只用快取中可取得的 GGG 成交價，缺值區間會從估算覆蓋中排除。
 - 有足夠紀錄時顯示場次中位數及波動。產出排行與高價標記從可歸因的區間數量取得，歷史估價、成交紀錄及已實現收益保留於原本資料庫。
-- Exilence CE 的 CSV 是手動匯出且可能含篩選後資料。只在確認聯盟、倉庫範圍、實際快照時間和道具對照後，手動填寫數量或整理為 `item,quantity` CSV。保留未知數量為留白。直接自動讀取與隨程式啟動需要可確認的本機接口及第三方傳輸授權。
+- 仍可在確認聯盟、倉庫範圍、實際快照時間及道具對照後，將 Exilence CE 的手動匯出整理為 item,quantity CSV。保留未知數量為留白。
+
+Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
+
+1. 在使用者明確同意第三方傳輸後，才用真實帳號啟用 Exilence。beta.4 即使在單人模式，也會向自身服務嘗試上傳。Analytics 適配器只使用本機唯讀檔案，帳號登入表及憑證不在欄位白名單內。
+2. 安裝 Exilence CE v2.0.0-beta.4。在 Settings → General 開啟 Auto snapshot 並設為 5 分鐘，選擇 PoE1 聯盟、設定檔及倉庫範圍。可將 Exilence 最小化。
+3. Windows 先雙擊 INSTALL_EXILENCE_WINDOWS.bat，確認後會從 PyPI 安裝 zstandard 到目前使用者的獨立 Python 環境。以後雙擊 START_WINDOWS.bat 開啟 Analytics。macOS 或 Linux 可在目前 Python 環境執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt，再執行 python3 local/app.py --exilence --open。
+4. 在 Analytics 選擇與 Exilence 相同的 PoE1 聯盟。展開「刷圖收益快照」及「設定 Exilence CE 唯讀快照」，核對傳輸同意後讀取設定檔。預設會找標準安裝位置或上次設定的資料庫。非標準安裝可填本機 exilence-ce-ng.db 的絕對路徑。
+5. 從清單選取設定檔及要監控的倉庫頁。尚無快照時會使用頁碼呈現，完成一次快照可讀取頁名。若希望下次雙擊時也啟動 Exilence，填入已安裝且信任的執行檔絕對路徑；Windows 會先檢查同名程序。儲存後設定記在本機私人資料夾，請勿提交到 Git。遇到缺依賴、版本或資料庫問題時，Analytics 仍可使用其他來源。
+6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。內建確認的通貨為 Chaos Orb（C）、Divine Orb（D）、Exalted Orb、Orb of Alchemy、Orb of Alteration 與 Orb of Transmutation，對應 GGG 市場 ID，其他道具需有已核對的精準識別設定。介面顯示實際快照時間、操作時間及秒差。
+7. Exilence 每五分鐘拍快照。Analytics 只在操作時讀取，允許最多八分鐘差距，包含三分鐘供正常請求與解碼延遲。較舊、未來或已使用快照會拒絕。休息後繼續須有一筆比暫停晚的快照。若結束時沒有更新快照，可確認略過尾段，歷史會保留未統計時間。
+8. 部分缺值時按可比道具數標示覆蓋，並在已核對的區間顯示已知部分估算。完整淨收益、收益率及策略重估沿用足額資料；缺列保持未知。範圍內耗材已反映於數量差，範圍外成本按一次扣除。
+
+格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
