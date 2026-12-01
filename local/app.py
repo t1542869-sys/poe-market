@@ -96,6 +96,8 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
             WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
                OR excluded.price != market.price OR market.observed_at IS NULL
         ''', rows)
+        c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
+                  (realm,hour,repo,observed))
         if cursor_key is not None:
             progress = dict(latest_hour=hour, last_success_at=int(time.time()),
                             last_hour_status=market_data.hour_status(markets))
@@ -242,6 +244,69 @@ def sync_cloud(realm):
             set_status(realm, repo, describe_error(error), hour, str(error))
 
 
+def restore_cloud(realm, first, count, checked_at=None):
+    """Refill only missing requested completed hours without rewinding the sync cursor."""
+    first = market_data.cursor(first)
+    count = profit.integer(count, 1, 168)
+    if realm not in market_data.REALMS:
+        raise ValueError('遊戲代號無效')
+    repo = config('cloud_repo')
+    if not repo:
+        raise ValueError('請先設定公開市場 GitHub 儲存庫')
+    now = int(time.time()) if checked_at is None else checked_at
+    boundary = now // HOUR * HOUR
+    with LOCK:
+        manifest = github_json(repo, 'market/manifest.json')
+        if manifest['version'] != 1:
+            raise ValueError('雲端清單版本不符')
+        remote = manifest['realms'][realm]
+        published_first = market_data.cursor(remote['first'])
+        published_end = market_data.cursor(remote['next'])
+        with db() as c:
+            days, _ = public_cache.settings(c)
+        floor = max(published_first, boundary - days * public_cache.DAY)
+        end = min(published_end, boundary)
+        if first < floor or first + count * HOUR > end:
+            raise ValueError('選取時段須在已發布歷史及目前快取保留期內')
+        restored, cached, missing = [], [], []
+        for hour in range(first, first + count * HOUR, HOUR):
+            with db() as c:
+                found = c.execute("""
+                    UPDATE public_market.cached_hours SET accessed=? WHERE realm=? AND hour=? AND repo=?
+                """, (now,realm,hour,repo)).rowcount
+            if found:
+                cached.append(hour)
+                continue
+            try:
+                data = github_json(repo, f'market/{realm}/{hour}.json.gz', True)
+                payload = market_data.normalize_hour(data, hour, boundary)
+            except urllib.error.HTTPError as error:
+                if error.code not in (404, 410):
+                    raise
+                payload = None
+            if payload is None:
+                missing.append(hour)
+            else:
+                ingest(realm, hour, payload, repo=repo)
+                restored.append(hour)
+        with db() as c:
+            public_cache.prune(c, now)
+        maintain_public_cache()
+        return dict(restored=restored,cached=cached,missing=missing)
+
+
+def maintain_public_cache(force=False):
+    if PROFIT_ACTIVE.is_set():
+        return
+    with PROFIT_STATE, db() as c:
+        if not PROFIT_ACTIVE.is_set():
+            _, limit = public_cache.settings(c)
+            page = c.execute('PRAGMA public_market.page_size').fetchone()[0]
+            pages = c.execute('PRAGMA public_market.page_count').fetchone()[0]
+            if force or page * pages > limit * 1024 * 1024:
+                public_cache.reclaim(c)
+
+
 def update(realm):
     if config('cloud_repo'):
         sync_cloud(realm)
@@ -254,8 +319,10 @@ def worker():
         for realm in market_data.REALMS:
             if config('enabled_' + realm) == '1':
                 update(realm)
-        with db() as c:
-            public_cache.prune(c, int(time.time()))
+        with LOCK:
+            with db() as c:
+                public_cache.prune(c, int(time.time()))
+            maintain_public_cache()
         time.sleep(max(1, (900 - time.time()) % HOUR))
 
 
@@ -492,10 +559,17 @@ class Handler(BaseHTTPRequestHandler):
                                   [('cache_days', str(days)), ('cache_mib', str(mib))])
                     if a.get('clean') is True:
                         public_cache.prune(c, int(time.time()))
-                if a.get('clean') is True and not PROFIT_ACTIVE.is_set():
-                    with LOCK, PROFIT_STATE, db() as c:
-                        if not PROFIT_ACTIVE.is_set():
-                            c.execute('VACUUM public_market')
+                if a.get('clean') is True:
+                    with LOCK:
+                        maintain_public_cache(force=True)
+                return self.reply({'ok': True})
+            if self.path == '/storage/restore':
+                return self.reply(restore_cloud(realm, profit.integer(a['first']), a['count']))
+            if self.path == '/storage/backup':
+                if PROFIT_ACTIVE.is_set():
+                    raise ValueError('請暫停收益計時再清理備份')
+                with db() as c:
+                    public_cache.remove_backup(c, DB, a.get('confirm'))
                 return self.reply({'ok': True})
             if self.path.startswith('/profit/'):
                 action = self.path.removeprefix('/profit/')
@@ -534,6 +608,8 @@ class Handler(BaseHTTPRequestHandler):
                 with db() as c:c.executemany('INSERT OR REPLACE INTO builds(realm,league,day,build,item,affix,players,sample,material) VALUES(?,?,?,?,?,?,?,?,?)',rows)
             else:return self.reply({'error':'not found'},404)
             self.reply({'ok':True})
+        except (OSError, urllib.error.URLError):
+            self.reply({'error': '目前無法取得雲端資料，本機既有資料仍可使用'}, 503)
         except Exception as e:self.reply({'error':str(e)},400)
 
 if __name__=='__main__':

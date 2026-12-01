@@ -115,6 +115,11 @@ D</textarea>
   <label>容量目標 MiB <input id="cacheMib" type="number" min="16" max="4096" value="256"></label>
   <button id="cacheSave">儲存限制</button>
   <button id="cacheClean">清理可重建的公開快取</button>
+  <p><label>歷史開始（UTC） <input id="cacheStart" type="datetime-local" step="3600"></label>
+  <label>小時 <input id="cacheHours" type="number" min="1" max="168" value="24"></label>
+  <button id="cacheRestore">從雲端補回時段</button></p>
+  <button id="cacheBackup" hidden>移除遷移備份</button>
+  <p id="storageResult" role="status"></p>
 </details></section>
 <section><h2>手動收益紀錄（既有）</h2><div class="cards" id="metrics"></div><p class="muted">手動記錄每段已結束的遊玩時間與掉落估值（D）。成本包含門票及耗材；這些歷史紀錄保留原始輸入。未出售掉落是估值，不等於已實現收益。</p><label>策略 <input id="strategy" placeholder="如 T17 強化刷圖"></label><label>分鐘 <input id="minutes" type="number" min="1" value="30"></label><label>場數 <input id="maps" type="number" min="0" value="1"></label><label>產出 D <input id="loot" type="number" min="0" step="any"></label><label>成本 D <input id="cost" type="number" min="0" step="any"></label><button id="addRun">儲存區間</button><p><label>記錄提醒 <select id="interval"><option value="15">15 分鐘</option><option value="30" selected>30 分鐘</option></select></label><button id="timer">開始計時</button><button id="stopTimer">停止</button> <strong id="countdown"></strong> <small>需保持此頁開啟；不會自動抓取遊戲資料。</small></p><div id="profitChart"></div><h3>策略收益排名（實測）</h3><div class="scroll"><table id="rank"></table></div><h3>區間紀錄</h3><div class="scroll"><table id="runs"></table></div></section>
 <section><h2>額外 / Boss 理論期望收益</h2><p class="muted">參考你提供的 Uber 收益表。所有價格及機率由你輸入；尚未建立真實掉落率資料庫。假設失敗無收益、門票每次皆消耗；不含等待交易時間。</p><label>門票與耗材 D <input id="ticket" type="number" min="0" step="any"></label><label>成功率 % <input id="success" type="number" min="0" max="100" value="100"></label><label>每次嘗試秒數 <input id="seconds" type="number" min="1"></label><button id="addDrop">新增掉落項目</button><div class="scroll"><table><thead><tr><th>道具</th><th>成功時掉落率 %</th><th>掉落數量</th><th>單價 D</th><th></th></tr></thead><tbody id="drops"></tbody></table></div><button id="calcBoss">計算期望收益</button><div id="bossMetrics" class="cards" style="margin-top:12px"></div></section>

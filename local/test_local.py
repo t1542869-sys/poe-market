@@ -281,6 +281,48 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual(rows, profit.view(self.db, 'poe1', 'League')['history'])
         self.assertEqual(sum(row['seconds'] for row in rows), 35)
 
+    def test_restore_history_after_eviction_expansion_offline_and_dedup(self):
+        repo = 'test/public'
+        hour = self.now - 8 * public_cache.DAY
+        app.save('cloud_repo', repo)
+        app.save('cloud_cursor_test/public_poe1', self.now)
+        markets = [{'league':'L','market_pair':['loot',CHAOS],'volume_traded':{'loot':2,CHAOS:10}}]
+        manifest = {'version':1,'realms':{'poe1':{'first':hour,'next':self.now}}}
+        def fetch(_, path, compressed=False):
+            return {'next_change_id':hour+3600,'markets':markets} if compressed else manifest
+        with patch.object(app,'github_json',side_effect=fetch) as network:
+            with self.assertRaisesRegex(ValueError,'保留期'):
+                app.restore_cloud('poe1',hour,1,self.now)
+            app.save('cache_days',10)
+            self.assertEqual(app.restore_cloud('poe1',hour,1,self.now)['restored'],[hour])
+            self.assertEqual(app.restore_cloud('poe1',hour,1,self.now)['cached'],[hour])
+            self.assertEqual(sum(call.args[-1] is True for call in network.call_args_list),1)
+        with patch.object(app,'github_json',side_effect=OSError('offline')):
+            with self.assertRaises(OSError):
+                app.restore_cloud('poe1',hour,1,self.now)
+        self.assertEqual(app.config('cloud_cursor_test/public_poe1'),str(self.now))
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM market WHERE hour=?',(hour,)).fetchone()[0],2)
+
+    def test_compaction_reclaims_only_public_file_and_backup_needs_confirmation(self):
+        backup=public_cache.backup_path(app.DB)
+        backup.write_bytes(b'test backup')
+        with self.assertRaises(ValueError):
+            public_cache.remove_backup(self.db,app.DB,None)
+        self.assertTrue(backup.exists())
+        private_before=app.DB.stat().st_size
+        with self.db:
+            self.db.executemany('INSERT INTO market VALUES(?,?,?,?,?,?,?,?,?,?)',[
+                ('poe1','L',self.now-9*public_cache.DAY,f'{i}'+'q'*1000,CHAOS,1,2,2,self.now,'test')
+                for i in range(250)])
+            public_cache.prune(self.db,self.now)
+        physical=public_cache.path_for(app.DB)
+        before=physical.stat().st_size
+        public_cache.reclaim(self.db)
+        self.assertLess(physical.stat().st_size,before)
+        public_cache.remove_backup(self.db,app.DB,'清理遷移備份')
+        self.assertFalse(backup.exists())
+        self.assertEqual(app.DB.stat().st_size,private_before)
+
     def test_public_cache_cleanup_preserves_private_price_and_runs(self):
         when = self.now - 2 * 3600
         self.put_price('loot', CHAOS, 50, when, self.now)

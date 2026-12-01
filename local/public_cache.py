@@ -23,11 +23,21 @@ CREATE TABLE IF NOT EXISTS public_market.market(
 );
 CREATE INDEX IF NOT EXISTS public_market.market_series ON market(realm,league,quote,item,hour);
 CREATE INDEX IF NOT EXISTS public_market.market_oldest ON market(hour);
+CREATE TABLE IF NOT EXISTS public_market.cached_hours(
+    realm TEXT NOT NULL, hour INTEGER NOT NULL, repo TEXT NOT NULL, accessed INTEGER NOT NULL,
+    PRIMARY KEY(realm,hour)
+);
+CREATE INDEX IF NOT EXISTS public_market.cached_lru ON cached_hours(accessed,hour);
+
 """
 
 
 def path_for(private_path):
     return Path(private_path).with_suffix('.public.sqlite3')
+
+
+def backup_path(private_path):
+    return Path(private_path).with_suffix('.before-public-cache.sqlite3')
 
 
 def attach(conn, private_path):
@@ -44,13 +54,15 @@ def settings(conn):
 
 
 def migrate(conn, private_path):
+    # Set auto_vacuum before allocating the first table in a new cache.
+    conn.execute('PRAGMA public_market.auto_vacuum=INCREMENTAL')
     conn.executescript(PUBLIC_SCHEMA)
     if not has_legacy(conn):
         return
     expected = conn.execute('SELECT COUNT(*) FROM main.market').fetchone()[0]
     if expected:
         # SQLite's online backup includes committed WAL data. Publish it before moving rows.
-        backup = Path(private_path).with_suffix('.before-public-cache.sqlite3')
+        backup = backup_path(private_path)
         if not backup.exists():
             temporary = backup.with_suffix('.tmp')
             try:
@@ -88,8 +100,10 @@ def usage(conn, private_path, now):
     ).fetchone()
     cutoff = now // HOUR * HOUR - days * DAY
     expired = conn.execute('SELECT COUNT(*) FROM public_market.market WHERE hour<?', (cutoff,)).fetchone()[0]
-    backup = Path(private_path).with_suffix('.before-public-cache.sqlite3')
-    return dict(public_bytes=public_bytes, private_bytes=private_bytes,
+    backup = backup_path(private_path)
+    path = path_for(private_path)
+    physical = sum(p.stat().st_size for p in (path, Path(str(path)+'-wal'), Path(str(path)+'-journal')) if p.exists())
+    return dict(public_bytes=physical, public_live_bytes=public_bytes-free, private_bytes=private_bytes,
                 public_free_bytes=free, backup_bytes=backup.stat().st_size if backup.exists() else 0,
                 oldest=oldest, latest=latest, hours=hours, expired_rows=expired, days=days, mib=mib)
 
@@ -98,6 +112,7 @@ def prune(conn, now):
     days, mib = settings(conn)
     cutoff = now // HOUR * HOUR - days * DAY
     conn.execute('DELETE FROM public_market.market WHERE hour<?', (cutoff,))
+    conn.execute('DELETE FROM public_market.cached_hours WHERE hour<?', (cutoff,))
     page = conn.execute('PRAGMA public_market.page_size').fetchone()[0]
     cap = mib * 1024 * 1024
     while True:
@@ -105,7 +120,29 @@ def prune(conn, now):
         free = conn.execute('PRAGMA public_market.freelist_count').fetchone()[0]
         if (pages - free) * page <= cap:
             return
-        oldest = conn.execute('SELECT MIN(hour) FROM public_market.market').fetchone()[0]
+        oldest = conn.execute("""
+            SELECT realm,hour FROM public_market.cached_hours ORDER BY accessed,hour LIMIT 1
+        """).fetchone()
         if oldest is None:
-            return
-        conn.execute('DELETE FROM public_market.market WHERE hour=?', (oldest,))
+            oldest = conn.execute('SELECT realm,hour FROM public_market.market ORDER BY hour LIMIT 1').fetchone()
+            if oldest is None:
+                return
+        conn.execute('DELETE FROM public_market.market WHERE realm=? AND hour=?', tuple(oldest))
+        conn.execute('DELETE FROM public_market.cached_hours WHERE realm=? AND hour=?', tuple(oldest))
+
+
+def reclaim(conn):
+    """Compact only the attached public cache, outside the write transaction."""
+    if conn.execute('PRAGMA public_market.auto_vacuum').fetchone()[0] != 2:
+        conn.execute('PRAGMA public_market.auto_vacuum=INCREMENTAL')
+        conn.execute('VACUUM public_market')
+    else:
+        conn.execute('PRAGMA public_market.incremental_vacuum')
+
+
+def remove_backup(conn, private_path, confirmed):
+    if confirmed != '清理遷移備份':
+        raise ValueError('請確認清理遷移備份')
+    if has_legacy(conn) or conn.execute('PRAGMA main.quick_check').fetchone()[0] != 'ok':
+        raise ValueError('私人資料庫尚未通過檢查，請保留遷移備份')
+    backup_path(private_path).unlink(missing_ok=True)
