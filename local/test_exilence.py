@@ -1,0 +1,198 @@
+import json
+from pathlib import Path
+import sqlite3
+import struct
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import zstandard
+
+from local import app, exilence, profit
+
+
+NOW = 1_800_000_000
+LEAGUE = 'Fixture'
+PROFILE = '11111111-1111-7111-8111-111111111111'
+TAB, OTHER_TAB = 'aaaaaaaaaa', 'bbbbbbbbbb'
+ITEM = 'Metadata/Items/Currency/CurrencyFixture'
+MISSING = 'Metadata/Items/Currency/CurrencyNotObserved'
+DEFINITION = 2**64 - 7
+IDENTITY = dict(name='Fixture Orb', type_line='Fixture Orb', frame_type=5,
+                tier=0, variant='', corrupted=False)
+
+
+def var(value):
+    data = bytearray()
+    while value > 127:
+        data.append((value & 127) | 128)
+        value >>= 7
+    return bytes(data + bytes([value]))
+
+
+def length(field, data):
+    return var(field * 8 + 2) + var(len(data)) + data
+
+
+def tab(key, units, ident=DEFINITION):
+    return length(2, length(1, key.encode()) + b'\x10\x01'
+                  + length(6, struct.pack('<Q', ident)) + length(7, var(units)))
+
+
+def identity():
+    return length(2, b'Fixture Orb') + length(3, b'Fixture Orb') + b'\x20\x05'
+
+
+class ExilenceTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / 'exilence-ce-ng.db'
+        self.writer = sqlite3.connect(self.source)
+        self.addCleanup(self.writer.close)
+        self.writer.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE _sqlx_migrations(version,success,checksum);
+            CREATE TABLE profiles(account_id,id,league_id,stash_tab_ids,PRIMARY KEY(account_id,id));
+            CREATE TABLE snapshots(account_id,id,profile_id,created_at,body,PRIMARY KEY(account_id,id));
+            CREATE TABLE item_definitions(id INTEGER PRIMARY KEY,encoded);
+            CREATE TABLE login(session_token,ggg_access_token);
+            INSERT INTO login VALUES('synthetic-session-token','synthetic-ggg-token');
+        """)
+        with self.writer:
+            self.writer.execute('INSERT INTO _sqlx_migrations VALUES(1,1,?)', (exilence.MIGRATION,))
+            self.writer.execute('INSERT INTO profiles VALUES(?,?,?,?)',
+                                ('fixture-account', PROFILE, LEAGUE, json.dumps([TAB, OTHER_TAB])))
+            self.writer.execute('INSERT INTO item_definitions VALUES(-7,?)', (identity(),))
+        self.config = dict(format='v2.0.0-beta.4', acknowledge_upload=True, database=str(self.source),
+                           profile_id=PROFILE, league=LEAGUE, tabs=[TAB, OTHER_TAB], items={
+                               ITEM: IDENTITY, MISSING: dict(IDENTITY, name='Never Seen'),
+                           })
+        self.adapter = exilence.Adapter(self.config)
+
+    def put(self, n, ts, a=4, b=6, *, body=None, account='fixture-account'):
+        ident = f'22222222-2222-7222-8222-{n:012x}'
+        if body is None:
+            prices = length(3, struct.pack('<Q', DEFINITION)) + length(4, struct.pack('<d', 999.0))
+            body = tab(TAB, a) + tab(OTHER_TAB, b) + prices + length(2, b'\x10\x02')
+        blob = zstandard.ZstdCompressor(write_content_size=False).compress(body)
+        with self.writer:
+            self.writer.execute('INSERT INTO snapshots VALUES(?,?,?,?,?)', (account, ident, PROFILE, ts, blob))
+        return ident
+
+    def capture(self, ts=NOW, items=(ITEM, MISSING)):
+        return self.adapter.capture('poe1', LEAGUE, items, ts * 1000)
+
+    def test_wal_and_authorizer_preserve_database_and_deny_private_fields(self):
+        latest = self.put(1, NOW * 1000 - 300_001)
+        self.put(2, NOW * 1000 - 100, account='unrelated-account')
+        wal = self.source.with_name(self.source.name + '-wal')
+        before = self.source.read_bytes(), wal.read_bytes()
+        result = self.capture()
+        self.assertEqual((result.id, result.captured_ms, result.values),
+                         (latest, NOW * 1000 - 300_001, {ITEM: {'quantity': 10}}))
+        with exilence.read_connection(self.source) as db:
+            for stmt in ('SELECT session_token FROM login', 'SELECT ggg_access_token FROM login',
+                         "UPDATE profiles SET league_id='other'", 'ATTACH DATABASE ":memory:" AS extra',
+                         'PRAGMA query_only=OFF', 'SELECT load_extension("disabled")'):
+                with self.subTest(stmt=stmt), self.assertRaises(sqlite3.DatabaseError):
+                    db.execute(stmt)
+        self.assertEqual((self.source.read_bytes(), wal.read_bytes()), before)
+
+    def test_scope_version_clock_and_ambiguity(self):
+        self.put(1, (NOW - 361) * 1000)
+        with self.assertRaisesRegex(exilence.ExilenceError, '過舊'):
+            self.capture()
+        self.put(2, (NOW + 1) * 1000)
+        with self.assertRaisesRegex(exilence.ExilenceError, '時間不一致'):
+            self.capture()
+        with self.assertRaisesRegex(exilence.ExilenceError, 'PoE1'):
+            self.adapter.capture('poe2', LEAGUE, [ITEM], NOW * 1000)
+        self.put(3, (NOW + 2) * 1000, body=tab(TAB, 1) + tab(OTHER_TAB, 1, 9))
+        with self.writer:
+            self.writer.execute('INSERT INTO item_definitions VALUES(9,?)', (identity(),))
+        self.assertEqual(self.capture(NOW + 3).values, {})
+        with self.writer:
+            self.writer.execute('UPDATE profiles SET stash_tab_ids=?', (json.dumps([{'private': 'x'}]),))
+        with self.assertRaisesRegex(exilence.ExilenceError, '範圍'):
+            self.capture(NOW + 3)
+        with self.writer:
+            self.writer.execute('UPDATE _sqlx_migrations SET checksum=?', (b'future',))
+        with self.assertRaisesRegex(exilence.ExilenceError, '遷移'):
+            self.capture(NOW + 3)
+
+    def test_malformed_and_oversized_body_fail_closed(self):
+        self.put(1, NOW * 1000, body=b'\x12\x23')
+        with self.assertRaisesRegex(exilence.ExilenceError, '不完整'):
+            self.capture()
+        self.put(2, (NOW + 1) * 1000, body=tab(TAB, 2))
+        with self.assertRaisesRegex(exilence.ExilenceError, '範圍'):
+            self.capture(NOW + 1)
+        self.put(3, (NOW + 2) * 1000)
+        with patch.object(exilence, 'MAX_DECODED', 16), self.assertRaisesRegex(exilence.ExilenceError, '上限'):
+            self.capture(NOW + 2)
+
+    def test_explicit_launch_does_not_inherit_secrets_or_use_shell(self):
+        runner = Mock()
+        self.assertIsNone(self.adapter.launch(runner))
+        runner.assert_not_called()
+        fake = self.root / 'fixture-executable'
+        fake.touch()
+        with self.assertRaisesRegex(exilence.ExilenceError, '同意'):
+            exilence.Adapter(dict(self.config, acknowledge_upload=False))
+        adapter = exilence.Adapter(dict(self.config, executable=str(fake)))
+        with patch.dict(exilence.os.environ, {'PRIVATE_TOKEN': 'synthetic', 'PATH': '/fixture'}, clear=True):
+            adapter.launch(runner)
+        self.assertEqual(runner.call_args.args, ([str(fake)],))
+        self.assertEqual(runner.call_args.kwargs['env'], {'PATH': '/fixture'})
+        self.assertFalse(runner.call_args.kwargs['shell'])
+
+    def test_profit_boundary_dedup_and_ggg_revaluation_remain_local(self):
+        local = self.root / 'analytics.sqlite3'
+        self.put(1, (NOW - 130) * 1000)
+        form = dict(strategy='Fixture', scope='Synthetic tabs', items=ITEM, quote='C', cadence=15, exilence=True)
+        with (patch.object(app, 'DB', local), patch.object(app, 'EXILENCE', self.adapter),
+              patch.object(app.time, 'time') as clock, patch('socket.create_connection') as connect,
+              patch('urllib.request.urlopen') as urlopen):
+            clock.return_value = NOW - 120
+            app.init()
+            with app.db() as db:
+                for price, hour, observed in ((100, NOW-7200, NOW-3599), (120, NOW-3600, NOW+1)):
+                    db.execute('INSERT INTO market VALUES(?,?,?,?,?,?,?,?,?,?)',
+                               ('poe1', LEAGUE, hour, ITEM, profit.COINS['C'], 1, price, price, observed, 'GGG fixture'))
+            sid = app.profit_action('start', 'poe1', LEAGUE, form)['session_id']
+            with self.assertRaisesRegex(ValueError, '已使用'):
+                app.profit_action('snapshot', 'poe1', LEAGUE, dict(session_id=sid, key='repeat'))
+            with app.db() as db:
+                for now in range(NOW - 110, NOW + 181, 10):
+                    with profit.write(db):
+                        profit.advance(db, now)
+            clock.return_value = NOW + 180
+            self.put(2, (NOW + 150) * 1000, a=5, b=7)
+            sid2 = app.profit_action('snapshot', 'poe1', LEAGUE,
+                                     dict(session_id=sid, key='pause', finish='pause', reviewed=True, maps=2,
+                                          values={ITEM: {'quantity': 1, 'price': 99_999}}))['snapshot_id']
+            with self.assertRaisesRegex(ValueError, '暫停後'):
+                app.profit_action('resume', 'poe1', LEAGUE, dict(session_id=sid))
+            clock.return_value = NOW + 480
+            self.put(3, (NOW + 450) * 1000, a=5, b=7)
+            app.profit_action('resume', 'poe1', LEAGUE, dict(session_id=sid))
+            with app.db() as db:
+                detail = profit.detail(db, 'poe1', LEAGUE, sid, sid2)
+                latest = profit.preceding(db, sid)
+                self.assertEqual((detail['captured_ms'], detail['operated_at']), ((NOW + 150)*1000, NOW + 180))
+                self.assertEqual(tuple(detail['valuation'][k] for k in ('quantity', 'change', 'net')), (200, 240, 200))
+                self.assertEqual((latest['source'], latest['phase'], latest['elapsed']), ('exilence', 1, 300))
+                self.assertEqual(json.loads(latest['valuation'])['state'], 'baseline')
+                self.assertIsNone(profit.automatic_candidate(db, NOW + 480))
+                stats = app.profit_insights.summarize(db, 'poe1', LEAGUE, 'C', NOW + 480)['strategies'][0]
+                self.assertEqual((stats['historical_rate'], stats['current_rate']), (2400, 2880))
+            connect.assert_not_called()
+            urlopen.assert_not_called()
+        self.assertNotIn(b'synthetic-ggg-token', local.read_bytes())
+        self.assertNotIn(b'fixture-account', local.read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

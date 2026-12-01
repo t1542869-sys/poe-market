@@ -4,7 +4,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -13,6 +13,7 @@ else:
     import stash_oauth
     import storage_paths
     import profit_insights
+    import exilence
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -22,6 +23,7 @@ if (ROOT.parent/'integration'/'dashboard.py').is_file():
 else:
     dashboard = None
 DB=ROOT/'analytics.sqlite3'
+EXILENCE = None
 LOCK=threading.Lock()
 CSRF = secrets.token_urlsafe(32)
 PROFIT_ACTIVE = threading.Event()
@@ -452,7 +454,8 @@ def stash_worker():
 
 
 def profit_action(action, realm, league, a):
-    now = int(time.time())
+    at_ms = int(time.time() * 1000)
+    now = at_ms // 1000
     if action == 'timezone':
         zone = a['timezone']
         if not isinstance(zone, str) or not re.fullmatch(r'[A-Za-z_+-]+(?:/[A-Za-z0-9_+-]+){0,2}', zone):
@@ -468,8 +471,19 @@ def profit_action(action, realm, league, a):
         return {}
     if action == 'stash_tabs':
         return {'tabs': STASH.list_tabs(realm, profit.text(league))}
+
+    def from_exilence(items):
+        if EXILENCE is None:
+            raise ValueError('Exilence 唯讀來源尚未啟用')
+        return EXILENCE.capture(realm, league, items, at_ms)
+
     with db() as c:
         if action == 'start':
+            if a.get('exilence') is True:
+                if a.get('tabs') or realm != 'poe1':
+                    raise ValueError('請只選 Exilence 快照來源')
+                capture = from_exilence(profit.parse_items(a['items']))
+                return {'session_id': profit.start(c, realm, league, a, now, capture=capture)}
             if a.get('tabs') and not STASH.status()['connected']:
                 raise ValueError('請先完成 PoE1 倉庫授權')
             return {'session_id': profit.start(c, realm, league, a, now)}
@@ -478,11 +492,21 @@ def profit_action(action, realm, league, a):
             return {}
         sid = profit.integer(a['session_id'], 1)
         if action in ('pause', 'resume', 'end'):
-            profit.transition(c, realm, league, sid, action, now, discard=a.get('discard', False))
+            session = profit.session_row(c, sid, realm, league)
+            capture = (from_exilence(json.loads(session['items']))
+                       if action == 'resume' and session['state'] == 'paused' and session['exilence_scope'] else None)
+            profit.transition(c, realm, league, sid, action, now, discard=a.get('discard', False), capture=capture)
         elif action == 'snapshot':
             key = profit.text(a['key'], 100)
-            if key.startswith('auto-'):
+            if key.startswith(('auto-', 'exilence-')):
                 raise ValueError('快照識別碼無效')
+            session = profit.session_row(c, sid, realm, league)
+            if session['exilence_scope']:
+                if session['state'] != 'running':
+                    raise ValueError('請先繼續正在計時的場次')
+                capture = from_exilence(json.loads(session['items']))
+                return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now,
+                                                        'exilence', capture=capture)}
             source = 'csv' if 'csv' in a else 'manual'
             return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source)}
         elif action == 'review':
@@ -596,6 +620,7 @@ class Handler(BaseHTTPRequestHandler):
                                          before_trade=profit.integer(query.get('before_trade', ['0'])[0]),
                                          limit=100)
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
+                                       exilence=bool(EXILENCE and realm == 'poe1' and league == EXILENCE.league),
                                        stash=STASH.status() if realm == 'poe1' else
                                        dict(configured=False, connected=False, retry_at=0)))
             if url.path == '/profit/insights':
@@ -701,6 +726,13 @@ if __name__=='__main__':
         server.server_close()
         raise SystemExit('私人資料夾或舊資料庫無法安全搬移。請關閉舊版並確認備份及權限。') from None
     init()
+    if '--exilence' in sys.argv:
+        try:
+            EXILENCE = exilence.load(storage_paths.private_root())
+            EXILENCE_CHILD = EXILENCE.launch()
+        except (OSError, ValueError):
+            server.server_close()
+            raise SystemExit('Exilence 設定或啟動失敗，請核對本機設定與執行檔') from None
     for background in (worker, clock_worker, stash_worker):
         threading.Thread(target=background, daemon=True).start()
     print('PoE Analytics: http://127.0.0.1:8765', flush=True)

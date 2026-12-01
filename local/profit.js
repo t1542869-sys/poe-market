@@ -9,7 +9,7 @@
     'Metadata/Items/Currency/CurrencyRerollRare': 'Chaos Orb',
     'Metadata/Items/Currency/CurrencyModValues': 'Divine Orb',
   };
-  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', unsaved: '未快照'};
+  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', exilence: 'Exilence CE（本機）', unsaved: '未快照'};
   const classifications = {
     baseline: '期初基準', incomplete: '數量或估價缺失', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
     unsnapped: '待快照・未統計', discarded: '已結束・尾段未統計', unbaselined: '已結束・無期初快照',
@@ -116,6 +116,7 @@
       setupApplied: false});
     $('pContext').textContent = (realm === 'poe2' ? 'PoE2' : 'PoE1') + ' ／ ' + (league || '請先輸入聯盟並切換');
     $('pTabs').replaceChildren();
+    $('pFromExilence').checked = false;
     show('pDetail', false);
     show('pActive', false);
     show('pNew', false);
@@ -155,6 +156,7 @@
     $('pLogout').disabled = !oauth.configured;
     $('pOAuthState').textContent = status + (oauth.retry_at * 1000 > Date.now() ? ' 暫停至 ' + timeAt(oauth.retry_at) : '');
     show('pStashChoices', state.realm === 'poe1' && oauth.connected);
+    show('pExilenceChoice', data.exilence);
     show('pNew', !session);
     show('pActive', !!session);
     const latest = session?.latest || data.latest;
@@ -162,7 +164,9 @@
     $('pLatest').textContent = [
       activeState,
       latest ? '最近快照 ' + timeAt(latest.ts) + ' ／ ' + sources[latest.source] +
-        ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') : '尚未儲存快照',
+        ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') +
+        (latest.operated_at == null ? '' : ' ／ 操作時間差 ' + (latest.operated_at - latest.ts) + ' 秒') :
+        '尚未儲存快照',
     ].join(' ｜ ');
     if (!state.setupApplied) {
       state.setupApplied = true;
@@ -197,7 +201,9 @@
     if (!session) return;
     const running = session.state === 'running';
     const auto = session.tabs.length > 0;
-    $('pSession').textContent = [session.strategy, session.scope, session.quote, auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
+    $('pSession').textContent = [session.strategy, session.scope, session.quote,
+      session.exilence_scope ? 'Exilence CE 近似快照' : auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
+    show('pManualCapture', !session.exilence_scope);
     show('pPause', running);
     show('pResume', !running);
     show('pCapture', running);
@@ -207,6 +213,8 @@
     $('pBoundaryHint').textContent = running
       ? '休息前可儲存快照並暫停，留下本段收益；直接暫停會把未保存的時間列為未統計。更換監控範圍請另開場次。'
       : '繼續後請先拍新基準，再開始刷圖。休息時的庫存增減會留在新基準；買賣可另登記為真實交易。';
+    if (session.exilence_scope) $('pBoundaryHint').textContent =
+      '開始、繼續及快照操作會讀取本機最近一次已完成的 Exilence 快照。上次快照已使用時請等下一筆。';
     $('pSnapshotHeading').textContent = session.has_baseline ? '儲存區間快照' :
       session.phase ? '建立恢復後的新基準' : '建立期初快照';
     renderFinishOptions();
@@ -420,6 +428,7 @@
     const v = result.valuation;
     const warnings = [...new Set([...v.unknown, ...v.unpriced, ...v.missing])];
     $('pDetailTime').textContent = timeAt(row.ts) + ' ｜ ' + row.scope +
+      (result.operated_at == null ? '' : ' ｜ 操作 ' + timeAt(result.operated_at)) +
       (warnings.length ? ' ｜ 缺失或不可比 ' + warnings.map(itemName).join('、') : '');
     const items = Object.entries(result.items).map(([item, value]) => {
       const reference = v.references[item];
@@ -494,7 +503,8 @@
   bind('pStart', async () => {
     const tabs = Array.from($('pTabs').querySelectorAll('input:checked'), input => input.value);
     await resync('start', {tabs, items: $('pItems').value, strategy: $('pStrategy').value,
-      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value}, '開始計時');
+      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value,
+      exilence: !$('pExilenceChoice').hidden && $('pFromExilence').checked}, '開始計時');
   });
   for (const [id, action, label] of [
     ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時，請先建立新基準'],
@@ -559,8 +569,8 @@
       if (!state.snapshotKey || state.snapshotKey.finish !== finish) state.snapshotKey = {finish, id: key()};
       const fields = {session_id: session.id, key: state.snapshotKey.id, finish,
         expected_phase: session.phase, expected_snapshot: session.last_snapshot_id};
-      if (state.csv !== null) fields.csv = state.csv;
-      else {
+      if (!session.exilence_scope && state.csv !== null) fields.csv = state.csv;
+      else if (!session.exilence_scope) {
         fields.values = Object.fromEntries(Array.from($('pQuantities').rows, row => {
           const [quantity, price] = row.querySelectorAll('input');
           return [row.dataset.item, {quantity: quantity.value, price: price.value}];
