@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS public_market.cached_hours(
     PRIMARY KEY(realm,hour)
 );
 CREATE INDEX IF NOT EXISTS public_market.cached_lru ON cached_hours(accessed,hour);
+CREATE TABLE IF NOT EXISTS public_market.report_objects(
+    repo TEXT NOT NULL, path TEXT NOT NULL, etag TEXT, verified INTEGER NOT NULL,
+    accessed INTEGER NOT NULL, content BLOB NOT NULL, PRIMARY KEY(repo,path)
+);
+CREATE INDEX IF NOT EXISTS public_market.report_lru ON report_objects(accessed);
+
 
 """
 
@@ -103,7 +109,9 @@ def usage(conn, private_path, now):
     backup = backup_path(private_path)
     path = path_for(private_path)
     physical = sum(p.stat().st_size for p in (path, Path(str(path)+'-wal'), Path(str(path)+'-journal')) if p.exists())
+    report_bytes=conn.execute('SELECT COALESCE(SUM(LENGTH(content)),0) FROM public_market.report_objects').fetchone()[0]
     return dict(public_bytes=physical, public_live_bytes=public_bytes-free, private_bytes=private_bytes,
+                public_report_bytes=report_bytes,
                 public_free_bytes=free, backup_bytes=backup.stat().st_size if backup.exists() else 0,
                 oldest=oldest, latest=latest, hours=hours, expired_rows=expired, days=days, mib=mib)
 
@@ -113,6 +121,7 @@ def prune(conn, now):
     cutoff = now // HOUR * HOUR - days * DAY
     conn.execute('DELETE FROM public_market.market WHERE hour<?', (cutoff,))
     conn.execute('DELETE FROM public_market.cached_hours WHERE hour<?', (cutoff,))
+    conn.execute('DELETE FROM public_market.report_objects WHERE accessed<?', (cutoff,))
     page = conn.execute('PRAGMA public_market.page_size').fetchone()[0]
     cap = mib * 1024 * 1024
     while True:
@@ -121,14 +130,18 @@ def prune(conn, now):
         if (pages - free) * page <= cap:
             return
         oldest = conn.execute("""
-            SELECT realm,hour FROM public_market.cached_hours ORDER BY accessed,hour LIMIT 1
+            SELECT realm,hour,accessed FROM public_market.cached_hours ORDER BY accessed,hour LIMIT 1
         """).fetchone()
+        report = conn.execute('SELECT repo,path,accessed FROM public_market.report_objects ORDER BY accessed LIMIT 1').fetchone()
+        if report and (not oldest or report[2] <= oldest[2]):
+            conn.execute('DELETE FROM public_market.report_objects WHERE repo=? AND path=?',tuple(report[:2]))
+            continue
         if oldest is None:
             oldest = conn.execute('SELECT realm,hour FROM public_market.market ORDER BY hour LIMIT 1').fetchone()
             if oldest is None:
                 return
-        conn.execute('DELETE FROM public_market.market WHERE realm=? AND hour=?', tuple(oldest))
-        conn.execute('DELETE FROM public_market.cached_hours WHERE realm=? AND hour=?', tuple(oldest))
+        conn.execute('DELETE FROM public_market.market WHERE realm=? AND hour=?', tuple(oldest[:2]))
+        conn.execute('DELETE FROM public_market.cached_hours WHERE realm=? AND hour=?', tuple(oldest[:2]))
 
 
 def reclaim(conn):

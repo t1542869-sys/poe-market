@@ -12,11 +12,17 @@ else:
     import stash_oauth
 
 ROOT=Path(__file__).resolve().parent
+if (ROOT.parent/'integration'/'dashboard.py').is_file():
+    sys.path.insert(0,str(ROOT.parent))
+    from integration import dashboard
+else:
+    dashboard = None
 DB=ROOT/'analytics.sqlite3'
 LOCK=threading.Lock()
 CSRF = secrets.token_urlsafe(32)
 PROFIT_ACTIVE = threading.Event()
 PROFIT_STATE = threading.Lock()
+REPORT_LOCK = threading.Lock()
 STATUS={}
 GITHUB_MANIFESTS = {}
 HOUR = market_data.HOUR
@@ -505,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
         if (origin and origin != 'http://' + self.headers['Host']
                 or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
             return self.reply({'error': '本機來源無效'}, 403)
-        if url.path in ('/', '/profit.js', '/profit_report.js'):
+        if url.path in ('/', '/profit.js', '/profit_report.js', '/modules.js'):
             file = 'index.html' if url.path == '/' else url.path[1:]
             kind = 'text/html' if url.path == '/' else 'text/javascript'
             return self.send_local(200, kind + '; charset=utf-8', (ROOT/file).read_bytes())
@@ -517,6 +523,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
                                         query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
         try:
+            if url.path == '/modules' and dashboard is not None:
+                options = {key:values[0] for key,values in query.items()}
+                with REPORT_LOCK, db() as c:
+                    result=dashboard.load(c,options.get('name'),realm,league,options,config('cloud_repo'))
+                    public_cache.prune(c,int(time.time()))
+                return self.reply(result)
             if url.path == '/storage':
                 with db() as c:
                     return self.reply(public_cache.usage(c, DB, int(time.time())))
@@ -551,6 +563,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 2_000_000:raise ValueError('資料大小無效')
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
+            if self.path == '/modules/import' and dashboard is not None:
+                return self.reply(dashboard.import_local(a.get('name'),realm,league,a.get('payload')))
             if self.path == '/storage':
                 with db() as c, profit.write(c):
                     days = profit.integer(a['days'], 1, 365)
