@@ -56,7 +56,7 @@ class HourlyTest(unittest.TestCase):
             (root/'manifest.json').write_text(json.dumps(dict(version=1,realms={r:dict(
                 first=NOW,next=NOW+HOUR,status='ok') for r in ('poe1','poe2')})))
             first = update(root,out,NOW+HOUR)
-            files = {f:f.stat().st_mtime_ns for f in out.rglob('*.json')}
+            files = {f:f.stat().st_mtime_ns for f in out.rglob('*.json*')}
             self.assertEqual(update(root,out,NOW+HOUR),first)
             self.assertEqual({f:f.stat().st_mtime_ns for f in files},files)
 
@@ -76,3 +76,13 @@ class HourlyTest(unittest.TestCase):
                 self.assertEqual(etag,'"fixture"')
                 raise HTTPError('https://poe.ninja',304,'',{},None)
             self.assertEqual(estimates(out,'poe1','L','UniqueWeapon',NOW+HOUR,unchanged)[0],'unchanged')
+
+    def test_listing_samples_separate_rolls_and_drop_seller_ids(self):
+        from market_tools.listings import summarize
+        data = dict(realm='poe1', league='L', complete=True, source='official sample', observed_at=NOW,
+                    listings=[dict(id=str(i),item_id='x',quote_id='C',price=10+i,corrupted=corrupt,
+                                   variant='a',seller_ref='private') for i, corrupt in enumerate((False,True))])
+        report = summarize(data)
+        self.assertEqual(len(report['rows']),2)
+        self.assertNotIn('private',str(report))
+        self.assertTrue(all(row['units_traded'] is None for row in report['rows']))

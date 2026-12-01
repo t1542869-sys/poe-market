@@ -72,6 +72,8 @@ def change(current, previous):
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     content = (json.dumps(data, ensure_ascii=False, separators=(',', ':')) + '\n').encode()
+    if path.suffix == '.gz':
+        content = gzip.compress(content, mtime=0)
     if path.exists() and path.read_bytes() == content:
         return
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
@@ -123,14 +125,7 @@ def hourly_report(root, realm, hour, min_units=10, min_samples=6, preloaded=None
                      comparison_states={lag: old['state'] for lag, old in prior.items()},
                      baseline_units=median, relative_volume=relative,
                      observed_hours=len(observed), active_hours=active,
-                     direction=direction, reason=reason,
-                     scenario=dict(
-                         candidate_cause=None, status='待研究',
-                         support=['同交易對的成交量和加權均價'] if reason is None else [],
-                         counter=['缺少連續價格或成交樣本'] if reason is not None else ['量價關聯不能單獨判斷供需原因'],
-                         next_hours=[4, 24], observe='觀察同交易對量能與價格是否同方向持續；跌回前期區間時重新評估',
-                         alternatives=['量價同向持續', '成交均價回落並失去量能', '均價與量能回到基準區間'],
-                     ))
+                     direction=direction, reason=reason)
         metrics[league].append(facts)
     raw = root / realm / f'{hour}.json.gz'
     source = dict(type='GGG Currency Exchange', path=f'market/{realm}/{raw.name}',
@@ -141,7 +136,11 @@ def hourly_report(root, realm, hour, min_units=10, min_samples=6, preloaded=None
                                categories=dict(collections.Counter(category(item) for item in item_ids)),
                                metrics=metrics[league])
     return dict(schema_version=VERSION, realm=realm, hour=hour, source=source, leagues=leagues,
-                thresholds=dict(min_units=min_units, min_samples=min_samples, baseline_hours=24))
+                thresholds=dict(min_units=min_units, min_samples=min_samples, baseline_hours=24),
+                scenario=dict(candidate_cause=None, status='待研究', next_hours=[4,24],
+                              observe='驗證同交易對的價格方向與量能是否持續',
+                              alternatives=['價量持續同向','成交均價回落且量能轉弱','價格與量能回到基準'],
+                              invalidates='樣本不足或方向不能持續'))
 
 
 def update(root, out, now, max_hours=24, min_units=10, min_samples=6):
@@ -170,7 +169,7 @@ def update(root, out, now, max_hours=24, min_units=10, min_samples=6):
             if report is None:
                 missing = hour
                 break
-            name = f'{hour}.json'
+            name = f'{hour}.json.gz'
             save(destination / name, report)
             last = dict(hour=hour, path=f'{realm}/{name}',
                         coverage={league: value['categories'] for league, value in report['leagues'].items()})
