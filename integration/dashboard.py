@@ -8,18 +8,12 @@ import time
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
 from integration.reader import LICENSED_REPO, local_fixture, remote, report
+from local.storage_paths import prepare_directory, private_root
 from market_tools.ninja_series import open_series, view
 from radar.monitor import connect, guide, guides_as_of, snapshots
 
 ITEM_QUOTES={'C':'Metadata/Items/Currency/CurrencyRerollRare',
              'D':'Metadata/Items/Currency/CurrencyModValues'}
-
-
-def private_root():
-    root=Path(os.environ.get('POE_PRIVATE_ROOT',str(Path.home()/'.poe-analytics'))).expanduser().resolve()
-    if any((p/'.git').is_file() or (p/'.git'/'HEAD').is_file() for p in (root,*root.parents)):
-        raise ValueError('私人資料夾須在 Git 工作樹以外')
-    return root
 
 
 def runtime_state(root):
@@ -149,7 +143,7 @@ def import_local(name, realm, league, payload):
     if not isinstance(payload,dict) or (payload.get('realm'),payload.get('league'))!=(realm,league):
         raise ValueError('樣本遊戲或聯盟須符合目前選擇')
     root=private_root()
-    root.mkdir(parents=True,exist_ok=True)
+    prepare_directory(root)
     if name=='adoption':
         with closing(database(root/'adoption.sqlite3')) as store:
             return dict(status='imported' if ingest(store,payload) else 'unchanged')

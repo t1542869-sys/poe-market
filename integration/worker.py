@@ -12,6 +12,7 @@ from analysis.engine import REALMS, write
 from analysis.operations import alerts
 from analysis.pipeline import cycle, read_json
 from integration.dashboard import private_root, runtime_state
+from local.storage_paths import prepare_directory
 from market_tools.ninja_series import due_scopes, open_series, view
 from radar.monitor import connect, guides_as_of
 from radar.schedule import tick
@@ -102,7 +103,7 @@ def remember(state, name, now, interval, operation):
 
 
 def run(root, market, source_commit, now, youtube_key=None):
-    root.mkdir(parents=True,exist_ok=True)
+    prepare_directory(root)
     config=load_config(root)
     with closing(sqlite3.connect(root/'worker-lock.sqlite3',timeout=1)) as lock:
         try:
@@ -145,6 +146,7 @@ def run(root, market, source_commit, now, youtube_key=None):
 
 
 if __name__=='__main__':
+    os.umask(0o077)
     p=argparse.ArgumentParser()
     p.add_argument('--market',type=Path,default=Path('market'))
     p.add_argument('--source-commit',required=True)

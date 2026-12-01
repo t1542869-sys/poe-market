@@ -3,8 +3,10 @@ import email.message
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +18,7 @@ import app
 import profit
 import public_cache
 import stash_oauth
+import storage_paths
 class Tests(unittest.TestCase):
     def test_data(self):
         with tempfile.TemporaryDirectory() as t,patch.object(app,'DB',Path(t)/'db.sqlite'):
@@ -241,8 +244,8 @@ class ProfitTests(unittest.TestCase):
     def test_profit_poll_only_fetches_stash_for_active_due_session(self):
         calls = []
         adapter = SimpleNamespace(
-            status=lambda: {'connected': True}, blocked_until=lambda: 0,
-            counts=lambda *args: (calls.append(args) or {'loot': 2}),
+            connected_epoch=lambda: 1, blocked_until=lambda: 0, lock=threading.RLock(),
+            counts=lambda *args, **kwargs: (calls.append(args) or {'loot': 2}),
         )
         with patch.object(app, 'STASH', adapter), patch.object(app.time, 'time', side_effect=lambda: self.now):
             app.try_automatic()
@@ -604,18 +607,20 @@ class OAuthTests(unittest.TestCase):
         self.calls = []
         self.next_response = None
 
-        def request(url, fields=None, token=None):
+        def request(url, *, client_id, fields=None, token=None):
             self.calls.append((url, fields, token))
             if fields:
-                return {'access_token': 'test-bearer', 'expires_in': 3600, 'token_type': 'bearer'}, {}
+                return {'access_token': 'test-bearer', 'expires_in': 3600, 'token_type': 'bearer',
+                        'scope': 'account:stashes'}, {}
             if isinstance(self.next_response, Exception):
                 raise self.next_response
             return self.next_response, {}
 
-        self.adapter = stash_oauth.StashOAuth(request=request, clock=lambda: self.now)
+        self.adapter = stash_oauth.StashOAuth(request=request, clock=lambda: self.now,
+                                               client_id='registered-client')
 
     def begin(self):
-        return parse_qs(urlsplit(self.adapter.begin('poe1', 'registered-client')).query)
+        return parse_qs(urlsplit(self.adapter.begin('poe1')).query)
 
     def authorize(self):
         args = self.begin()
@@ -643,11 +648,52 @@ class OAuthTests(unittest.TestCase):
 
     def test_unsupported_realm_never_requests_inventory(self):
         with self.assertRaisesRegex(ValueError, 'PoE2'):
-            self.adapter.begin('poe2', 'client')
+            self.adapter.begin('poe2')
         self.authorize()
         with self.assertRaisesRegex(ValueError, 'PoE2'):
             self.adapter.list_tabs('poe2', 'League')
         self.assertEqual(len(self.calls), 1)
+
+    def test_unconfigured_expired_or_broad_scope_remains_disconnected(self):
+        with self.assertRaisesRegex(ValueError, '核准'):
+            stash_oauth.StashOAuth(request=self.adapter.request).begin('poe1')
+        state = self.begin()['state'][0]
+        self.now += 300
+        with self.assertRaisesRegex(ValueError, '逾時'):
+            self.adapter.callback(state, 'expired')
+        self.assertEqual(self.calls, [])
+        self.adapter.request = lambda *args, **kwargs: (
+            dict(access_token='mock', token_type='bearer', scope='account:stashes account:profile',
+                 expires_in=3600), {})
+        with self.assertRaisesRegex(ValueError, '有效'):
+            self.authorize()
+        self.assertIsNone(self.adapter.connected_epoch())
+
+    def test_logout_discards_in_flight_read_and_stops_next_page(self):
+        self.authorize()
+        request_started, finish_request = threading.Event(), threading.Event()
+        requests = []
+
+        def reading(url, **kwargs):
+            requests.append(url)
+            request_started.set()
+            if not finish_request.wait(3):
+                raise AssertionError('logout did not release the credential lock')
+            return {'stash': {'id': 'aaaaaaaaaa', 'items': []}}, {}
+
+        self.adapter.request = reading
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            future = pool.submit(self.adapter.counts, 'poe1', 'League', ['aaaaaaaaaa', 'bbbbbbbbbb'],
+                                 {CHAOS: 'Chaos Orb'})
+            try:
+                self.assertTrue(request_started.wait(2))
+                pool.submit(self.adapter.logout).result(timeout=2)
+                self.assertFalse(self.adapter.status()['connected'])
+            finally:
+                finish_request.set()
+            with self.assertRaisesRegex(ValueError, '取消'):
+                future.result(timeout=2)
+        self.assertEqual(len(requests), 1)
 
     def test_stash_selected_child_stack_and_confirmed_zero(self):
         self.authorize()
@@ -701,6 +747,35 @@ class OAuthTests(unittest.TestCase):
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_relocates_legacy_records_cache_and_backup_outside_worktree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            worktree = root / 'checkout'
+            worktree.mkdir()
+            (worktree / '.git').write_text('gitdir: fixture')
+            legacy = worktree / 'analytics.sqlite3'
+            paths = [legacy, public_cache.path_for(legacy), public_cache.backup_path(legacy)]
+            for path in paths:
+                with sqlite3.connect(path) as c:
+                    c.executescript("CREATE TABLE fixture(value); INSERT INTO fixture VALUES ('synthetic');")
+                c.close()
+            with patch.dict(os.environ, {'POE_PRIVATE_ROOT': str(worktree / 'data')}):
+                with self.assertRaisesRegex(ValueError, 'Git'):
+                    storage_paths.private_root()
+            private = root / 'data'
+            target = storage_paths.relocate_database(legacy, private)
+            self.assertEqual(storage_paths.relocate_database(legacy, private), target)
+            for path in paths:
+                self.assertFalse(path.exists())
+                moved = private / path.name
+                with sqlite3.connect(moved) as c:
+                    self.assertEqual(c.execute('SELECT value FROM fixture').fetchone(), ('synthetic',))
+                c.close()
+                if os.name == 'posix':
+                    self.assertEqual(moved.stat().st_mode & 0o777, 0o600)
+            if os.name == 'posix':
+                self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+
     def handler(self, host='127.0.0.1:8765', origin=None, token=None):
         handler = app.Handler.__new__(app.Handler)
         handler.server = SimpleNamespace(server_port=8765)

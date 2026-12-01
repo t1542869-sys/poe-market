@@ -142,9 +142,11 @@
     const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase]);
     const oauth = data.stash;
     if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
-    if (document.activeElement !== $('pClient') && !$('pClient').value) $('pClient').value = data.oauth_client || '';
     const status = oauth.connected ? 'PoE1 已授權（權杖僅存於本次執行的記憶體）' :
-      '待授權。使用已向 GGG 註冊的公開 client_id；GGG 目前公告暫停受理新申請。';
+      oauth.configured ? '尚未授權。請在 GGG 官網確認授權範圍。' :
+        '待設定本專案獲 GGG 核准的公開 client_id，目前可使用手動或 CSV。';
+    $('pConnect').disabled = !oauth.configured || oauth.connected || oauth.retry_at * 1000 > Date.now();
+    $('pLogout').disabled = !oauth.configured;
     $('pOAuthState').textContent = status + (oauth.retry_at * 1000 > Date.now() ? ' 暫停至 ' + timeAt(oauth.retry_at) : '');
     show('pStashChoices', state.realm === 'poe1' && oauth.connected);
     show('pNew', !session);
@@ -359,8 +361,11 @@
     message(permission === 'granted' ? '已啟用桌面提醒' : '提醒會顯示在此頁');
   });
   bind('pConnect', async () => {
-    const response = await send('oauth_begin', {client_id: $('pClient').value.trim()});
-    window.location.assign(response.url);
+    const response = await send('oauth_begin', {});
+    const url = new URL(response.url);
+    if (url.origin !== 'https://www.pathofexile.com' || url.pathname !== '/oauth/authorize'
+        || url.username || url.password) throw Error('無效的 GGG 授權目的地');
+    window.location.assign(url.href);
   });
   bind('pLogout', async () => {
     $('pTabs').replaceChildren();
