@@ -13,7 +13,12 @@ from market_tools.hourly import save
 
 BASE = 'https://poe.ninja'
 CATEGORIES = {
-    'poe1': {'UniqueWeapon','UniqueArmour','UniqueAccessory','UniqueFlask','UniqueJewel','SkillGem','BaseType'},
+    'poe1': {
+        'Wombgift','Corpse','Viscera','Incubator','UniqueWeapon','UniqueArmour','UniqueAccessory',
+        'UniqueFlask','UniqueJewel','ForbiddenJewel','ShrineBelt','UniqueTincture','UniqueRelic',
+        'SkillGem','ImbuedGem','ClusterJewel','Map','BlightedMap','BlightRavagedMap','UniqueMap',
+        'ValdoMap','Invitation','Memory','IncursionTemple','ScryingOrb','BaseType','Flask','Beast','Vial',
+    },
     'poe2': {'UniqueWeapons','UniqueArmours','UniqueAccessories','UniqueFlasks','UniqueJewels',
              'UniqueCharms','UniqueSanctumRelics','UniqueTablets','PrecursorTablets'},
 }
