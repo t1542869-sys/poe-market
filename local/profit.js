@@ -72,14 +72,15 @@
   let loadedReports = '';
   let insightsVersion = 0;
   let insightsKey = '';
-  const visible = () => $('profit').open && !document.hidden;
+  const page = () => document.documentElement.dataset.page;
+  const visible = () => page() === 'profit' && !document.hidden;
   let clockFetched = 0;
   async function refresh(full = true) {
     if (!visible()) return;
     const version = ++state.version;
     try {
       const data = await fetchJson('/profit?' + question(full ? {} : {history: 0}));
-      if (version !== state.version) return;
+      if (version !== state.version || !visible()) return;
       if (!full && [data.session?.id, data.session?.last_snapshot_id].join('/') !==
           [state.data?.session?.id, state.data?.session?.last_snapshot_id].join('/')) {
         return refresh();
@@ -89,7 +90,7 @@
       if (full && state.data) {
         for (const key of ['history', 'trades']) {
           const ids = new Set(data[key].map(record => record.id ?? 'tail-' + record.session_id));
-          const older = state.data[key].filter(record => !ids.has(record.id ?? 'tail-' + record.session_id));
+          const older = (state.data[key] || []).filter(record => !ids.has(record.id ?? 'tail-' + record.session_id));
           if (older.length && state.data[key].length > 100) {
             data[key].push(...older);
             const cursor = key === 'history' ? 'next_history' : 'next_trade';
@@ -109,12 +110,40 @@
     }
   }
 
-  window.loadProfit = (realm, league) => {
+  async function refreshSettings() {
+    if (page() !== 'settings' || document.hidden) return;
+    const version = ++state.version;
+    show('pOAuth', state.realm === 'poe1');
+    show('pExilenceSetup', state.realm === 'poe1' && !!state.league);
+    show('manualStashSettings', state.realm === 'poe2');
+    if (state.realm !== 'poe1') return;
+    try {
+      const data = await fetchJson('/profit?' + question({settings: 1}));
+      if (version !== state.version || page() !== 'settings') return;
+      state.data = {...state.data, ...data};
+      renderStashSettings(data);
+    } catch (error) {
+      if (version === state.version && page() === 'settings') message(error.message);
+    }
+  }
+
+  window.loadProfit = (realm, league, target) => {
+    if (target !== 'profit' && target !== 'settings') {
+      state.version++;
+      return;
+    }
     if ($('pItemPicker').dataset.realm !== realm) {
       $('pItemSearch').value = '';
       $('pItemPicker').dataset.realm = realm;
     }
-    if (state.realm === realm && state.league === league) return;
+    if (state.realm === realm && state.league === league) {
+      if (target === 'settings') refreshSettings();
+      else {
+        updatePickers();
+        refresh();
+      }
+      return;
+    }
     state.version++;
     Object.assign(state, {realm, league, data: null, csv: null, snapshotKey: null, tradeKey: null, review: null,
       setupApplied: false});
@@ -123,7 +152,7 @@
     $('pFromExilence').checked = false;
     $('pExilenceAck').checked = false;
     $('pRawItems').open = realm === 'poe1';
-    updatePickers();
+    if (target === 'profit') updatePickers();
     show('pExilenceScope', false);
     show('pDetail', false);
     show('pActive', false);
@@ -135,7 +164,8 @@
     invalidateInsights();
     loadedReports = '';
     message('');
-    refresh();
+    if (target === 'settings') refreshSettings();
+    else refresh();
   };
 
   function resetSnapshotDraft() {
@@ -228,23 +258,28 @@
     if (entries.length > 100) $('pStashInventoryRows').append(textElement('p', '此處顯示前 100 筆，完整數量可在快照明細核對。'));
   }
 
-  function renderSession() {
-    const data = state.data;
-    const session = data.session;
-    const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase, session?.item_mode === 'editable' ? Object.keys(session.items) : []]);
+  function renderStashSettings(data) {
     const oauth = data.stash;
-    if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
     const status = oauth.connected ? 'PoE1 已授權（權杖僅存於本次執行的記憶體）' :
       oauth.configured ? '尚未授權。請在 GGG 官網確認授權範圍。' :
         '待設定本專案獲 GGG 核准的公開 client_id，目前可使用手動或 CSV。';
     $('pConnect').disabled = !oauth.configured || oauth.connected || oauth.retry_at * 1000 > Date.now();
     $('pLogout').disabled = !oauth.configured;
     $('pOAuthState').textContent = status + (oauth.retry_at * 1000 > Date.now() ? ' 暫停至 ' + timeAt(oauth.retry_at) : '');
-    show('pStashChoices', state.realm === 'poe1' && oauth.connected);
     show('pExilenceSetup', state.realm === 'poe1' && !!state.league);
     $('pExilenceStatus').textContent = data.exilence_status || '可在此選擇本機 PoE1 設定檔與倉庫頁。';
-    show('pExilenceChoice', data.exilence);
     show('pExilenceCheckMapping', data.exilence);
+  }
+
+  function renderSession() {
+    const data = state.data;
+    const session = data.session;
+    const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase, session?.item_mode === 'editable' ? Object.keys(session.items) : []]);
+    const oauth = data.stash;
+    if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
+    show('pStashChoices', state.realm === 'poe1' && oauth.connected);
+    show('pExilenceSettingsLink', state.realm === 'poe1');
+    show('pExilenceChoice', data.exilence);
     $('pExilenceConnection').textContent = state.realm === 'poe1' ?
       (data.exilence ? '倉庫來源 Exilence CE 本機唯讀・已設定' : '倉庫來源 Exilence CE 本機唯讀・尚未啟用') +
       (data.exilence_status ? ' ｜ ' + data.exilence_status : '') : '倉庫來源 手動／CSV';
@@ -467,6 +502,7 @@
     try {
       const result = await fetchJson('/profit/insights?' + params);
       if (version !== insightsVersion || !$('pInsights').open) return;
+      if (!visible()) { insightsKey = ''; return; }
       const {strategies} = result;
       $('pInsightsStatus').textContent = strategies.length ? '估算時間 ' + timeAt(result.as_of) :
         '這個遊戲、聯盟與計價幣尚無場次';
@@ -578,7 +614,8 @@
     await send(action, fields);
     invalidateInsights();
     message(confirmation);
-    await refresh();
+    if (page() === 'settings') await refreshSettings();
+    else await refresh();
   }
 
   bind('pSetZone', async () => {
@@ -842,7 +879,6 @@
     if ($('pInsights').open) loadInsights();
     else invalidateInsights();
   });
-  $('profit').addEventListener('toggle', () => { if (visible()) refresh(); });
   document.addEventListener('visibilitychange', () => { if (visible()) refresh(); });
 
   async function storage() {
@@ -885,7 +921,7 @@
       $('storageResult').textContent = error.message;
     }
   });
-  $('storage').addEventListener('toggle', () => { if ($('storage').open) storage().catch(console.error); });
+  $('storage').addEventListener('toggle', () => { if (page() === 'settings' && $('storage').open) storage().catch(console.error); });
   for (const [id, clean] of [['cacheSave', false], ['cacheClean', true]]) {
     bind(id, async () => {
       try {

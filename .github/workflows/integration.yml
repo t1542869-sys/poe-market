@@ -21,7 +21,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/exilence-test"
           "$RUNNER_TEMP/exilence-test/bin/python" -m pip install --only-binary=:all: -r local/requirements-exilence.txt
           "$RUNNER_TEMP/exilence-test/bin/python" -m unittest local.test_exilence local.test_stash_workflows
-      - run: node local/test_profit_report.js && node --check local/modules.js && node --check local/dashboard.js && node --check local/profit.js && node --check local/item_names.js
+      - run: node local/test_profit_report.js && node --check local/modules.js && node --check local/dashboard.js && node --check local/profit.js && node --check local/item_names.js && node --check local/navigation.js
   windows-synthetic:
     runs-on: windows-latest
     timeout-minutes: 8

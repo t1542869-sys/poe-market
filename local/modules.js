@@ -4,6 +4,8 @@
   const main=$('modules'), rows=$('moduleResults'), details=$('moduleEvidence'), note=$('moduleStatus');
   const storageKey='poe-module-watch-v1';
   let watch=new Set();
+  let page = '', route = '', contextKey = '';
+  const active = () => !main.hidden && !document.hidden;
   try {watch=new Set(JSON.parse(localStorage.getItem(storageKey)||'[]'));} catch {}
   const time=ts=>ts==null?'未知':new Date(ts*1000).toISOString().slice(0,16).replace('T',' ')+' UTC';
   const name = id => ItemNames.label(state.realm,id);
@@ -107,12 +109,12 @@
   }
 
   async function loadHealth() {
-    if (!main.open || !$('moduleHealth').open || !state.realm) return;
+    if (page !== 'settings' || document.hidden || !$('moduleHealth').open || !state.realm) return;
     const {realm, league} = state;
     const root = $('moduleHealthRows');
     try {
       const data = await get('health');
-      if (realm !== state.realm || league !== state.league || !$('moduleHealth').open) return;
+      if (realm !== state.realm || league !== state.league || page !== 'settings' || !$('moduleHealth').open) return;
       const feed = d.market_feed;
       const market = {name:'本機公開市場', status:feed.status,
         observed_at:feed.latest_hour, checked_at:feed.last_success_at};
@@ -197,7 +199,7 @@
   function market(data) {
     describe(data);
     state.marketHour=data.observed_at;
-    watchSummary(data);
+    if (route === 'watch') watchSummary(data);
     const category = $('moduleCategory');
     options(category,['',...(data.categories || [])],category.value,value=>value || '全部');
     if(data.coverage!=null)note.textContent+=' ｜ 涵蓋 '+data.coverage+' 個道具';
@@ -339,13 +341,13 @@
   }
   const render={market,estimates,adoption,radar,research};
   async function refresh() {
-    if(!main.open||document.hidden||!state.realm)return;
+    if(!active()||!state.realm)return;
     const revision=++state.read, selected=$('moduleName').value;
     $('moduleItem').hidden=true;
     marketSelection=null;
     $('modulePaging').hidden=true;
     $('moduleFilters').hidden=selected!=='market';
-    $('moduleWatch').hidden=selected!=='market';
+    $('moduleWatch').hidden=route!=='watch';
     $('moduleEstimateFilter').hidden=true;
     $('moduleImport').hidden=!['adoption','radar'].includes(selected);
     const params={};
@@ -360,16 +362,71 @@
     if(selected==='estimates'&&state.scope)Object.assign(params,{league_id:state.scope[1],category:state.scope[2]});
     try {
       const data=await get(selected,params);
-      if(revision===state.read&&main.open)render[selected](data);
+      if(revision===state.read&&active())render[selected](data);
     } catch(error) { if(revision===state.read)note.textContent=error.message; }
   }
-  window.moduleContext=(realm,league)=>{
-    if(state.realm===realm&&state.league===league)return;
-    Object.assign(state,{realm,league,offset:0,scope:null});
-    refresh();
-    loadHealth();
+  async function overviewWatch() {
+    const revision = ++state.read;
+    const root = $('overviewWatch');
+    root.replaceChildren();
+    const selected = selectedWatch();
+    if (!selected.items.length) {
+      root.textContent = '此聯盟及計價幣尚無自選道具';
+      return;
+    }
+    try {
+      const data = await get('market', {coin: $('moduleCoin').value, watch: JSON.stringify(selected.items), only_watch: '1'});
+      if (page !== 'overview' || revision !== state.read) return;
+      const recent = (data.watch_rows || []).filter(row => watch.has(marketKey(row)))
+        .sort((a, b) => Math.abs(b.changes['4'] ?? 0) - Math.abs(a.changes['4'] ?? 0)).slice(0, 3);
+      root.append(node('p', (data.observed_at == null ? '目前沒有可用的自選行情' :
+        time(data.observed_at) + ' ｜ ' + $('moduleCoin').value)));
+      if (recent.length) makeTable(root, ['道具', '4h 價變'], recent.map(row => [
+        name(row.item_id), percent(row.changes['4']),
+      ]));
+    } catch (error) {
+      if (page === 'overview' && revision === state.read) root.textContent = error.message;
+    }
+  }
+
+  const selectedByPage = {market: 'market', research: 'research'};
+  const sections = {market: ['market', 'estimates'], research: ['adoption', 'radar', 'research']};
+  window.showModulesPage = (nextPage, nextRoute) => {
+    if (sections[page] && route !== 'watch') selectedByPage[page] = $('moduleName').value;
+    page = nextPage;
+    route = nextRoute;
+    contextKey = '';
+    state.read++;
+    main.hidden = !sections[page];
+    if (main.hidden) return;
+    $(page + 'Modules').append(main);
+    const allowed = route === 'watch' ? ['market'] : sections[page];
+    const selector = $('moduleName');
+    for (const entry of selector.options) entry.disabled = entry.hidden = !allowed.includes(entry.value);
+    selector.value = allowed.includes(selectedByPage[page]) ? selectedByPage[page] : allowed[0];
+    selector.parentElement.hidden = route === 'watch';
+    $('moduleOnlyWatch').checked = route === 'watch';
+    $('moduleWatch').open = route === 'watch';
+    rows.replaceChildren();
+    note.textContent = '';
+    $('moduleItem').hidden = true;
+    $('modulePaging').hidden = true;
+    $('moduleFilters').hidden = true;
+    $('moduleWatch').hidden = true;
+    $('moduleEstimateFilter').hidden = true;
+    $('moduleImport').hidden = true;
   };
-  if(d?.realm)window.moduleContext(d.realm,d.league);
+
+  window.moduleContext = (realm, league) => {
+    const hour = page === 'overview' ? d.market_feed.latest_hour : null;
+    const nextKey = JSON.stringify([realm, league, hour]);
+    if (contextKey === nextKey) return;
+    contextKey = nextKey;
+    Object.assign(state, {realm, league, offset: 0, scope: null});
+    if (page === 'overview') overviewWatch();
+    else if (page === 'settings') loadHealth();
+    else refresh();
+  };
   $('moduleName').onchange=()=>{state.offset=0;refresh();};
   $('moduleLoad').onclick=()=>{state.offset=0;refresh();};
   $('modulePrev').onclick=()=>{state.offset=Math.max(0,state.offset-50);refresh();};
@@ -386,7 +443,6 @@
     if (marketSelection) marketDetail(marketSelection.row,marketSelection.hour).catch(error=>{note.textContent=error.message;});
   };
   $('moduleCoin').onchange=()=>{state.offset=0;refresh();};
-  main.addEventListener('toggle',()=>{if(main.open){refresh();loadHealth();}else state.read++;});
   $('moduleHealth').addEventListener('toggle', loadHealth);
   $('moduleImportSave').onclick=async()=>{
     try {

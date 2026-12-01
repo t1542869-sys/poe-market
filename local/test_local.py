@@ -34,6 +34,17 @@ class Tests(unittest.TestCase):
                 c.executemany('INSERT INTO builds(realm,league,day,build,item,affix,players,sample,material) VALUES(?,?,?,?,?,?,?,?,?)',[('poe1','Test','2026-11-30','Cyclone','Ring','Life',10,100,'a'),('poe1','Test','2026-12-01','Cyclone','Ring','Life',20,100,'a')])
             d=app.data('poe1','Test','b','a');r=d['market'][0]
             self.assertAlmostEqual(r['change24'],50);self.assertAlmostEqual(r['volume24'],100);self.assertEqual(d['builds'][0]['delta_pp'],10);self.assertEqual(d['runs'][0]['loot']-d['runs'][0]['cost'],6)
+            overview = app.data('poe1', 'Test', 'b', 'a', view='overview')
+            self.assertEqual(overview['summary'], {'net': 6})
+            self.assertFalse(overview['runs'] or overview['builds'] or overview['market'])
+            settings = app.data('poe1', 'Test', 'b', 'a', view='settings')
+            self.assertFalse(settings['summary'] or settings['runs'] or settings['builds'] or settings['market'])
+            research = app.data('poe1', 'Test', 'b', 'a', view='research')
+            self.assertFalse(research['runs'])
+            self.assertEqual(research['builds'][0]['delta_pp'], 10)
+            profits = app.data('poe1', 'Test', 'b', 'a', view='profit')
+            self.assertFalse(profits['builds'])
+            self.assertCountEqual(profits['market'], [{'item': 'a'}, {'item': 'b'}])
             app.save('cloud_repo','test/repo'); manifest={'version':1,'realms':{'poe2':{'first':h,'next':h+3600,'status':'ok'}}}
             with patch.object(app.time, 'time', return_value=h+3600), patch.object(app,'github_json',side_effect=[manifest,{**payload(10,100),'next_change_id':h+3600}]):app.sync_cloud('poe2')
             self.assertEqual(app.data('poe2','Test','b','a')['market'][0]['price'],10)
