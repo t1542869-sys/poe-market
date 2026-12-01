@@ -1,6 +1,7 @@
 """Loopback client adapter for public reports and user-authorized local stores."""
 from contextlib import closing
 import json
+import math
 import os
 import re
 import time
@@ -11,7 +12,7 @@ from integration.reader import LICENSED_REPO, decoder, local_fixture, remote, re
 from local import item_catalog
 from local.safe_http import read_limited
 from local.storage_paths import prepare_directory, private_root
-from market_tools.ninja_series import open_series, view
+from market_tools.ninja_series import compact, open_series, view
 from market_tools import client_view
 from radar.monitor import connect, guide, guides_as_of, snapshots
 
@@ -53,6 +54,38 @@ def cached_health(db, repo, realm, state, now):
         results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
                             checked_at=worker.get('checked_at')))
     return results
+
+
+def equipment_cost(path, guide, realm, league, now):
+    """Estimate the required equipment from explicit, exact same-league listing keys."""
+    required = {compact([claim['id'], claim.get('variant')]): claim for claim in guide['claims']
+                if claim['role'] == 'required' and claim['kind'] in ('unique', 'rare')}
+    prices = {key: [] for key in required}
+    if required and path.is_file():
+        with closing(open_series(path)) as store:
+            for scope, stamp in store.execute(
+                    'SELECT scope,observed FROM ninja_scope WHERE observed<=?', (now,)):
+                if json.loads(scope)[:2] != [realm, league]:
+                    continue
+                for key in required:
+                    latest = store.execute("""
+                        SELECT data FROM ninja_changes WHERE scope=? AND item_key=? AND observed<=?
+                        ORDER BY observed DESC LIMIT 1
+                    """, (scope, key, stamp)).fetchone()
+                    if latest is None or latest[0] is None:
+                        continue
+                    raw = json.loads(latest[0])
+                    price = raw.get('values', {}).get('chaosValue')
+                    if type(price) in (int, float) and math.isfinite(price) and price >= 0:
+                        prices[key].append((price, stamp))
+    rows = []
+    for key, claim in required.items():
+        matches = prices[key]
+        price, stamp = matches[0] if len(matches) == 1 else (None, None)
+        rows.append(dict(item=claim['id'], variant=claim.get('variant'), price=price, observed_at=stamp))
+    known = [row['price'] for row in rows if row['price'] is not None]
+    return dict(rows=rows, coverage=len(known), total=len(rows), subtotal=sum(known) if known else None,
+                source_type='listing_estimate', quote='C')
 
 
 def load(db, name, realm, league, query, repo=None, now=None):
@@ -189,9 +222,14 @@ def load(db, name, realm, league, query, repo=None, now=None):
         if not path.is_file():
             return dict(status='not_configured',videos=[],guides=[])
         with closing(connect(path)) as store:
+            guides = guides_as_of(store,realm,league,now,public_only=False)
+            if query.get('guide'):
+                guide = next((row for row in guides if row['id'] == query['guide']), None)
+                if guide is None:
+                    raise ValueError('攻略未取得或遊戲／聯盟不符')
+                return equipment_cost(root/'economy.sqlite3', guide, realm, league, now)
             return dict(status=state.get('radar',{}).get('status','not_configured'),
-                        videos=snapshots(store,now,realm),
-                        guides=guides_as_of(store,realm,league,now,public_only=False))
+                        videos=snapshots(store,now,realm), guides=guides)
     if name=='research':
         branch=root/'analysis'
         local=branch/'latest'/realm/'index.json'
@@ -223,6 +261,14 @@ def load(db, name, realm, league, query, repo=None, now=None):
                 return dict(outcomes=outcomes)
             return dict(status=status,event=event,verified_at=verified)
         index,status,verified=public(f'analysis/latest/{realm}/index.json')
+        if query.get('summary') == '1':
+            evidence = root/'adoption.sqlite3'
+            adoption = []
+            if evidence.is_file():
+                with closing(database(evidence)) as store:
+                    adoption = reports(store, realm, league, limit=3, as_of=now)
+            events = [row for row in (index or {}).get('events', []) if row['league'] == league]
+            return dict(status=status, as_of=(index or {}).get('as_of'), events=events[:3], adoption=adoption)
         health,_,_=public('analysis/health.json')
         return dict(status=status,index=index,health=health,verified_at=verified,
                     notices=state.get('notices',[]))

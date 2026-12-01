@@ -9,6 +9,7 @@
   try {watch=new Set(JSON.parse(localStorage.getItem(storageKey)||'[]'));} catch {}
   const time=ts=>ts==null?'未知':new Date(ts*1000).toISOString().slice(0,16).replace('T',' ')+' UTC';
   const name = id => ItemNames.label(state.realm,id);
+  const reference = id => typeof id === 'string' && /^Metadata\/Items\//i.test(id) ? name(id) : id;
   const pretty=v=>v==null?'未知':Array.isArray(v)?v.join('／'):String(v);
   const statusText={ok:'已讀取',cached:'使用已驗證快取',stale:'離線或來源無回應，顯示最後快取',
     not_published:'雲端尚未發布',source_unavailable:'資料來源目前不可用',not_configured:'外部來源待配置',
@@ -228,7 +229,7 @@
         (marketStates[row.state] || row.state) +
           (row.source_type==='exchange_trade_converted'?'；量為 '+(row.quote==='C'?'D':'C')+' 交易對':''),
       ]));
-    rows.append(node('p','價變以各指定前一時段同一路徑比較；成交量變化以 24 小時前同一時段比較；相對量以之前 24 小時可比成交量的中位數為基準。掛單估價可在「獨立估價與掛單」查看。'));
+    rows.append(node('p','價變以各指定前一時段同一路徑比較；成交量變化以 24 小時前同一時段比較；相對量以之前 24 小時可比成交量的中位數為基準。掛單估價可在「流派裝備分析」的「裝備與掛牌估價」查看。'));
     $('modulePaging').hidden=!data.total||data.total<=50;
     $('modulePrev').disabled=state.offset===0;
     $('moduleNext').disabled=state.offset+50>=data.total;
@@ -253,24 +254,50 @@
   }
   function adoption(data) {
     describe(data);
-    makeTable(rows,['道具／技能','類別','部位／基底','詞綴','採用人數','分母','6h / 24h / 7d pp','資料時點','來源'],
-      data.rows.map(row=>[row.feature.id,row.feature.kind,[row.feature.slot,row.feature.base].filter(Boolean),
-        (row.feature.affixes||[]).map(affix=>affix.id).join('、'),row.sample,row.denominator,
+    makeTable(rows,['道具／技能','類別','部位／基底','詞綴','製作材料','使用率與樣本','6h / 24h / 7d pp','資料時點','來源'],
+      data.rows.map(row=>[reference(row.feature.id),row.feature.kind,[row.feature.slot,reference(row.feature.base)].filter(Boolean),
+        (row.feature.affixes||[]).map(affix=>affix.id).join('、'), reference(row.feature.material),
+        percent(row.rate * 100) + '（' + row.sample + '／' + row.denominator + (row.low_sample ? '，小樣本' : '') + '）',
         [6,24,168].map(h=>fmt(row.changes[h].pp)).join(' / '),time(row.observed_at),source(row.source,'查看來源')]));
   }
+  async function guideDetail(guide) {
+    const revision = state.read;
+    showDetail(guide.build);
+    makeTable(details, ['角色', '種類', '項目／基底', '指定詞綴或變體', '研究關聯', '證據'], guide.claims.map(row => [
+      row.role, row.kind, [reference(row.id), reference(row.base)].filter(Boolean),
+      row.affixes ? JSON.stringify(row.affixes) : row.variant ? JSON.stringify(row.variant) : '未知',
+      [row.relation, reference(row.related_item_id)].filter(Boolean), row.evidence,
+    ]));
+    details.append(source(guide.source_url, '查看攻略來源'));
+    const cost = node('p', '核對本機裝備掛牌估價中');
+    details.append(cost);
+    const result = await get('radar', {guide: guide.id});
+    if (revision !== state.read || !cost.isConnected || !active()) return;
+    if (!result.total) {
+      cost.textContent = '攻略未明列必要裝備，整套造價未知。';
+      return;
+    }
+    cost.textContent = '掛牌估價覆蓋 ' + result.coverage + '／' + result.total + ' 項 ｜ 已知小計 ' +
+      (result.subtotal == null ? '未知' : fmt(result.subtotal) + ' C') +
+      ' ｜ 須相同聯盟、道具與變體。材料、製作與成交成本不包含在小計。';
+    makeTable(details, ['裝備', '變體', '掛牌估價 C', '觀測時間'], result.rows.map(row => [
+      reference(row.item), row.variant ? JSON.stringify(row.variant) : '未知', fmt(row.price), time(row.observed_at),
+    ]));
+  }
+
   function radar(data) {
     describe(data);
     makeTable(rows,['類別','標題或流派','發布時間','取得時間','資料','來源'], [
       ...data.videos.map(row=>['YouTube 原始資料',row.title,time(row.published_at),time(row.observed_at),
                               '原始觀看數 '+pretty(row.original_views),source(row.source_url,'影片')]),
-      ...data.guides.map(row=>['合法攻略',row.build,time(row.published_at),time(row.available_at),
+      ...data.guides.map(row=>['合法攻略',button(row.build,()=>guideDetail(row)),time(row.published_at),time(row.available_at),
                               row.evidence,source(row.source_url,'證據')]),
     ]);
   }
   let eventVersion = 0;
   async function eventDetail(entry) {
     const version = ++eventVersion, revision = state.read;
-    const current = () => version === eventVersion && revision === state.read && main.open;
+    const current = () => version === eventVersion && revision === state.read && active();
     const data = await get('research', {event:entry.path});
     if (!current()) return;
     if (!data.event) throw Error(statusText[data.status] || data.status);
@@ -300,6 +327,14 @@
       const proof = node('p', '支持證據 ' + (ref.evidence || (ref.item_id && name(ref.item_id)) || ref.source_type) + ' ／ ');
       proof.append(source(ref.url, '查看來源（' + time(ref.observed_at) + '）'));
       more.append(proof);
+    }
+    if (event.relationship_edges?.length) {
+      const relations = document.createElement('div');
+      makeTable(relations, ['流派', '關聯項目', '類型與角色', '證據', '日期／來源'],
+        event.relationship_edges.map(edge => [edge.build, reference(edge.item_id),
+          edge.kind + '／' + edge.role, edge.evidence,
+          source(edge.source, time(edge.observed_at))]));
+      more.append(relations);
     }
     for (const contrary of event.counter_evidence || []) more.append(node('p', '反證 ' + contrary));
     for (const [kind, reason] of Object.entries(event.missing_sources || {})) {
@@ -392,8 +427,28 @@
     }
   }
 
+  async function overviewResearch() {
+    if (document.hidden) return;
+    const revision = state.read, root = $('overviewResearch');
+    root.textContent = '讀取供需摘要中';
+    try {
+      const data = await get('research', {summary: '1'});
+      if (page !== 'overview' || revision !== state.read) return;
+      root.textContent = data.events.length ? '報告 ' + time(data.as_of) : '此聯盟暫無供需研究事件';
+      if (data.events.length) makeTable(root, ['道具', '需求研究狀態'], data.events.map(row => [
+        name(row.item_id), row.research_state,
+      ]));
+      if (data.adoption.length) makeTable(root, ['流派／裝備樣本', '採用率', '24h 採用變化 (pp)'], data.adoption.map(row => [
+        reference(row.feature.id), percent(row.rate * 100), fmt(row.changes['24']?.pp),
+      ]));
+      else root.append(node('p', '此聯盟尚無已授權的採用率樣本'));
+    } catch (error) {
+      if (page === 'overview' && revision === state.read) root.textContent = error.message;
+    }
+  }
+
   const selectedByPage = {market: 'market', research: 'research'};
-  const sections = {market: ['market', 'estimates'], research: ['adoption', 'radar', 'research']};
+  const sections = {market: ['market'], research: ['adoption', 'estimates', 'radar', 'research']};
   window.showModulesPage = (nextPage, nextRoute) => {
     if (!main.hidden && route !== 'watch') selectedByPage[page] = $('moduleName').value;
     page = nextPage;
@@ -407,7 +462,7 @@
     const selector = $('moduleName');
     for (const entry of selector.options) entry.disabled = entry.hidden = !allowed.includes(entry.value);
     selector.value = allowed.includes(selectedByPage[page]) ? selectedByPage[page] : allowed[0];
-    selector.parentElement.hidden = route === 'watch';
+    selector.parentElement.hidden = allowed.length === 1;
     $('moduleOnlyWatch').checked = route === 'watch';
     $('moduleWatch').open = route === 'watch';
     rows.replaceChildren();
@@ -428,8 +483,10 @@
     const sameView = contextKey && state.realm === realm && state.league === league;
     contextKey = nextKey;
     if (!sameView) Object.assign(state, {realm, league, offset: 0, scope: null});
-    if (page === 'overview') overviewMarket();
-    else if (page === 'settings') loadHealth();
+    if (page === 'overview') {
+      overviewMarket();
+      overviewResearch();
+    } else if (page === 'settings') loadHealth();
     else if (!sameView || $('moduleName').value === 'market') refresh();
   };
   $('moduleName').onchange=()=>{state.offset=0;refresh();};

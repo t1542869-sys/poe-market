@@ -65,6 +65,10 @@ class IntegrationTest(unittest.TestCase):
             self.assertTrue(detail['hypotheses'])
             self.assertTrue(any(x['source_type']=='player_adoption' for x in detail['support']))
             self.assertEqual(detail['ai']['status'],'disabled')
+            summary = dashboard.load(db,'research','poe1','L',{'summary':'1'},now=now)
+            self.assertTrue(summary['events'])
+            self.assertEqual(summary['adoption'][0]['rate'], 0.2)
+            self.assertNotIn('health', summary)
             outcomes = dashboard.load(db,'research','poe1','L',{'event':target,'outcomes':'1'},now=now)
             self.assertEqual({row['status'] for row in outcomes['outcomes']}, {'not_due'})
             model_results = self.private / 'analysis' / 'outcomes' / 'poe1'
@@ -129,6 +133,34 @@ class IntegrationTest(unittest.TestCase):
             with db:
                 public_cache.prune(db,NOW+8*86400)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0],0)
+
+    def test_guide_cost_only_uses_exact_same_league_listings(self):
+        from market_tools.ninja_series import observe, open_series
+
+        self.private.mkdir()
+        now = NOW
+        variant = dict(variant='A', corrupted=None, links=None, gemLevel=None, gemQuality=None)
+        guide = dict(id='build-cost', realm='poe1', league='L', patch='p', observed_at=now-7200,
+                     build='Fixture', source_url='https://example.org/guide', evidence='approved',
+                     claims=[dict(id='id', kind='unique', role='required', evidence='fixture', variant=variant),
+                             dict(id='other', kind='rare', role='required', evidence='fixture')])
+        with patch('time.time', return_value=now-3600):
+            dashboard.import_local('radar','poe1','L',guide)
+
+        def payload(price):
+            return lambda *_: ({'lines':[{'id':'id', 'name':'Only A', 'chaosValue':price, 'variant':'A'}]}, 'tag')
+
+        with open_series(self.private/'economy.sqlite3') as quotes:
+            observe(quotes,'poe1','L','UniqueWeapon',now-7200,fetch=payload(8))
+            observe(quotes,'poe1','Other','UniqueWeapon',now-3600,fetch=payload(999))
+            observe(quotes,'poe1','L','UniqueArmour',now+3600,fetch=payload(100))
+        with app.db() as db:
+            estimate = dashboard.load(db,'radar','poe1','L',{'guide':'build-cost'},now=now)
+            self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(1,2,8))
+            self.assertEqual(estimate['source_type'],'listing_estimate')
+            self.assertIsNone(estimate['rows'][1]['price'])
+            with self.assertRaises(ValueError):
+                dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)
 
     def test_private_estimates_never_enter_public_cache(self):
         self.private.mkdir()
