@@ -53,6 +53,17 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(self.state()['poe1']['status'],'waiting')
         self.run_collect(lambda r,h:{'next_change_id':h+3600,'markets':[]})
         self.assertEqual(self.state()['poe1']['next'],NOW)
+    def test_manual_run_does_not_replace_scheduled_provenance(self):
+        fetch = lambda realm,hour: payload(hour,realm)
+        self.assertEqual(self.run_collect(fetch,execution=('schedule','123')),[])
+        manifest=self.root/'manifest.json'
+        scheduled=json.loads(manifest.read_text())['last_scheduled_execution']
+        self.assertEqual(scheduled['run_id'],'123')
+        self.assertEqual(self.run_collect(fetch,execution=('workflow_dispatch','456')),[])
+        updated=json.loads(manifest.read_text())
+        self.assertEqual(updated['last_scheduled_execution'],scheduled)
+        self.assertEqual(updated['last_execution']['event'],'workflow_dispatch')
+
     def test_waiting_realm_retries_only_the_missing_hour(self):
         hour = NOW - 3600
         def waiting(realm, point):
