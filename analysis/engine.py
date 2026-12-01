@@ -9,10 +9,13 @@ from statistics import median
 import tempfile
 import time
 
+from analysis.knowledge import explain, permitted
+
 VERSION = 1
-MODEL = 'market-evidence-v1'
+MODEL = 'market-evidence-v2'
 REALMS = ('poe1', 'poe2')
 C = 'Metadata/Items/Currency/CurrencyRerollRare'
+D = 'Metadata/Items/Currency/CurrencyModValues'
 HOUR = 3600
 HORIZONS = [3, 6, 12, 24]
 PRIOR = {'price': .5, 'volume': .5}
@@ -56,16 +59,16 @@ def load_hour(root, realm, hour, commit):
     for row in data['markets']:
         a, b = row['market_pair']
         volume = row['volume_traded']
-        if C not in (a, b):
-            continue
-        item = b if a == C else a
-        q, v = volume[item], volume[C]
-        if q < 0 or v < 0 or bool(q) != bool(v):
-            raise ValueError('invalid volume')
-        pair = (row['league'], item)
-        if pair in pairs:
-            raise ValueError('duplicate price series')
-        pairs[pair] = {'units': q, 'quote_units': v, 'price': v / q if q else None}
+        for item,quote in ((a,b),(b,a)):
+            if quote not in (C,D):
+                continue
+            q,v = volume[item],volume[quote]
+            if type(q) is not int or type(v) is not int or q<0 or v<0 or bool(q)!=bool(v):
+                raise ValueError('invalid volume')
+            pair=(row['league'],item,quote)
+            if pair in pairs:
+                raise ValueError('duplicate price series')
+            pairs[pair]={'units':q,'quote_units':v,'price':v/q if q else None}
     ref = dict(source_type='exchange_trade', provider='GGG', raw_path=f'market/{realm}/{path.name}',
                raw_sha256=digest(raw), source_commit=commit, observed_at=hour, completed_at=hour+HOUR)
     return ref, pairs
@@ -103,7 +106,7 @@ def linked(edges):
     return index
 
 
-def metrics(hours, pair, state, now, latest):
+def metrics(hours, pair, state, now, latest, weights=None):
     current = hours[0][1][pair]
     back = {lag: (data[1].get(pair, {'units':0, 'price':None}) if data else None)
             for lag, data in hours.items() if lag}
@@ -126,12 +129,23 @@ def metrics(hours, pair, state, now, latest):
                      concentration=max(observed)/nonzero if nonzero else None,
                      quoted_depth=None, executable_spread=None)
     inputs = dict(price=changes['4'], volume=relative)
+    adaptive = {'price_4h':None,'relative_volume':None}
+    threshold_samples = [abs(x['price']/back[lag+4]['price']-1)*100 for lag,x in back.items()
+                         if lag<=20 and x and x['price'] and back.get(lag+4) and back[lag+4]['price']]
+    if threshold_samples:
+        adaptive['price_4h']=max(5,median(threshold_samples)*2)
+    if volume_base:
+        adaptive['relative_volume']=max(1.5,1+median(abs(q-volume_base) for q in observed)/volume_base*2)
     if health != 'ok':
-        return current, changes, volume_base, liquidity, health, inputs, None, '未知'
-    contributions = {'price': min(abs(changes['4'])/20,1)*PRIOR['price'],
-                     'volume': min(abs(relative-1)/3,1)*PRIOR['volume']}
-    direction = '偏強' if changes['4'] >= 5 else '偏弱' if changes['4'] <= -5 else '盤整'
-    return current, changes, volume_base, liquidity, health, inputs, contributions, direction
+        return current,changes,volume_base,liquidity,health,inputs,None,'未知',None,adaptive
+    sign=1 if changes['4']>0 else -1 if changes['4']<0 else 0
+    model=dict(price=max(-1,min(1,changes['4']/20)),volume=sign*max(-1,min(1,(relative-1)/3)))
+    weights=weights or PRIOR
+    contributions={k:model[k]*weights[k] for k in model}
+    score=math.fsum(contributions.values())
+    floor=min(.65,max(.15,(adaptive['price_4h'] or 5)/25))
+    direction='偏強' if score>=floor else '偏弱' if score<=-floor else '盤整'
+    return current,changes,volume_base,liquidity,health,inputs,contributions,direction,model,adaptive
 
 
 def notify(values, config, previous, now):
@@ -197,7 +211,9 @@ def train_candidate(labels, cutoff, embargo=HOUR, min_samples=30):
                 cutoff=cutoff,samples=len(train),holdout=len(holdout),rollback=PRIOR)
 
 
-def generate(root, out, as_of, commit, rows=(), limit=6):
+def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=False):
+    rows = [row for row in rows if permitted(row,as_of,private)]
+    models = models or {}
     market = json.loads((root/'manifest.json').read_text())
     if market['version'] != 1:
         raise ValueError('unsupported market manifest')
@@ -224,38 +240,65 @@ def generate(root, out, as_of, commit, rows=(), limit=6):
                 write(out/snapshot_path, dict(schema_version=VERSION,id=snapshot_id,refs=refs), immutable=True)
                 candidates = []
                 for pair in hours[0][1]:
-                    current, changes, base, liquid, condition, factors, contributions, direction = metrics(hours,pair,state,as_of,latest)
-                    priority = math.fsum(contributions.values()) if contributions else None
+                    league,item,quote=pair
+                    published_patch=next((row.get('patch') for row in sorted(
+                        rows,key=lambda r:r['available_at'],reverse=True)
+                        if row.get('realm')==realm and row.get('league')==league and row.get('patch')),None)
+                    context=encode([realm,league,quote,published_patch or 'unknown',3])
+                    active = models.get(context)
+                    if active and active['activated_at']>as_of:
+                        active=None
+                    weights=active['weights'] if active else PRIOR
+                    observation=metrics(hours,pair,state,as_of,latest,weights)
+                    current=observation[0]
+                    contributions=observation[6]
+                    priority=math.fsum(abs(v) for v in contributions.values()) if contributions else None
                     if current['units']:
-                        candidates.append((pair, current, changes, base, liquid, condition, factors,
-                                           contributions, direction, priority))
-                candidates.sort(key=lambda v: (v[-1] is not None, v[-1] or 0, v[1]['quote_units']), reverse=True)
-                for pair, data, changes, base, liquid, condition, factors, contributions, direction, priority in candidates[:limit]:
-                    league, item = pair
-                    ident = digest([realm,league,item,C,as_of,MODEL])[:24]
-                    path = f'events/{realm}/{digest(league)[:12]}/{ident}.json'
-                    evidence = linked(evidence_edges(rows,realm,league,as_of))['by_item'].get(item, [])
-                    event = dict(schema_version=VERSION,id=ident,realm=realm,league=league,item_id=item,
-                                 quote_id=C,as_of=as_of,observed_at=latest,source_type='exchange_trade',
-                                 publication_snapshot=snapshot_id, source_snapshot=f'analysis/{snapshot_path}',
-                                 source_refs=[refs[0]],
-                                 model_version=MODEL,weights=PRIOR,weight_state='cold_start',
-                                 season_state='未知' if condition!='ok' else
+                        candidates.append((pair,observation,priority,active,published_patch))
+                candidates.sort(key=lambda v:(v[2] is not None,v[2] or 0,v[1][0]['quote_units']),reverse=True)
+                for pair,obs,priority,active,patch in candidates[:limit]:
+                    league,item,quote=pair
+                    data,changes,base,liquid,condition,factors,contributions,direction,features,adaptive=obs
+                    ident=digest([realm,league,item,quote,as_of,MODEL])[:24]
+                    path=f'events/{realm}/{digest(league)[:12]}/{ident}.json'
+                    derived=explain(rows,realm,league,item,direction,condition)
+                    edges=linked(evidence_edges(rows,realm,league,as_of))['by_item'].get(item,[])
+                    counter=['行情與樣本關聯只可作觀察線索']
+                    hypotheses=derived['hypotheses']
+                    related_ids={e.get('related_item_id') for e in derived['evidence'] if e.get('related_item_id')}
+                    related=[]
+                    for other in related_ids:
+                        related_pair=(league,other,quote)
+                        if related_pair in hours[0][1]:
+                            other_obs=metrics(hours,related_pair,state,as_of,latest)
+                            if other_obs[4]=='ok' and other_obs[1]['4'] is not None:
+                                related.append(other_obs[1]['4'])
+                    reversal=abs(changes['1']) if changes['1'] is not None and changes['4'] is not None and changes['1']*changes['4']<0 else None
+                    signals=dict(price_4h=changes['4'],relative_volume=factors['volume'],
+                                 adoption_pp=derived['adoption_pp'],listings_decline=derived['listings_decline'],
+                                 related_materials=max(related,key=abs) if related else None,reversal=reversal)
+                    event=dict(schema_version=VERSION,id=ident,realm=realm,league=league,item_id=item,
+                               quote_id=quote,patch=patch,as_of=as_of,observed_at=latest,source_type='exchange_trade',
+                               publication_snapshot=snapshot_id,source_snapshot=f'analysis/{snapshot_path}',
+                               source_refs=[refs[0]],model_version=MODEL,weights=active['weights'] if active else PRIOR,
+                               weight_id=active['id'] if active else None,
+                               weight_state=active['status'] if active else 'cold_start',model_features=features,
+                               season_state='未知' if condition!='ok' else
                                     '活躍度偏低' if liquid['active_ratio'] < .4 else '持續活躍',
-                                 price=data['price'],units={'item':data['units'],'quote':data['quote_units']},
-                                 changes_pct=changes,volume_baseline=base,baseline_window_hours=24,
-                                 features=factors,contributions=contributions,priority=priority,direction=direction,
-                                 quality=condition,liquidity=liquid,horizons_hours=HORIZONS,
-                                 support=evidence,counter_evidence=['行情與樣本關聯只可作觀察線索'],
-                                 hypothesis=None, research_state='待研究',
-                                 observations_next=['查看同交易對量能及方向是否持續','查核相同賽季的官方補丁及合法攻略'],
-                                 conditions=['同源成交活躍且方向持續','樣本不足或方向反轉時重新評估'],
-                                 missing_sources={'player_adoption':None,'authorized_guide':None,'listing':None}
-                                    if not evidence else {'listing':None},
-                                 ai={'status':'disabled','provider':None})
+                               price=data['price'],units={'item':data['units'],'quote':data['quote_units']},
+                               changes_pct=changes,volume_baseline=base,baseline_window_hours=24,
+                               features=factors,contributions=contributions,priority=priority,direction=direction,
+                               quality=condition,liquidity=liquid,horizons_hours=HORIZONS,
+                               support=derived['evidence'],relationship_edges=edges,counter_evidence=counter,
+                               hypothesis=derived['hypothesis'],hypotheses=hypotheses,
+                               research_state='有候選，待驗證' if hypotheses else '待研究',
+                               observations_next=['查看同交易對量能及方向是否持續']+[h['observe'] for h in hypotheses],
+                               conditions=['同源成交活躍且方向持續','樣本不足或方向反轉時重新評估'],
+                               missing_sources=derived['missing'],signal_inputs=signals,adaptive_thresholds=adaptive,
+                               ai={'status':'disabled','provider':None})
                     write(out/path,event,immutable=True)
                     entries.append(dict(id=ident,path=f'analysis/{path}',realm=realm,league=league,item_id=item,
-                                        observed_at=latest,research_state='待研究',quality=condition,priority=priority))
+                                        observed_at=latest,research_state=event['research_state'],quality=condition,priority=priority))
             else:
                 health['status'] = 'missing_latest_file'
         else:

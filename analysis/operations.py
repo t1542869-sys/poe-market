@@ -59,10 +59,13 @@ def alerts(records, config, markers, now):
         adverse = row['changes_pct'].get('1')
         trend = row['changes_pct'].get('4')
         same = any(p['direction']==row['direction'] for p in prior)
+        inputs = row.get('signal_inputs',{})
         values = dict(id=scope, health=row['quality'] if recent else 'stale',
                       price_4h=trend, relative_volume=row['features'].get('volume'),
-                      adoption_pp=None,listings_decline=None,related_materials=None,
+                      adoption_pp=inputs.get('adoption_pp'),listings_decline=inputs.get('listings_decline'),
+                      related_materials=inputs.get('related_materials'),
                       reversal=abs(adverse) if adverse is not None and trend is not None and adverse*trend<0 else None,
+                      adaptive_thresholds=row.get('adaptive_thresholds',{}),
                       persistence=2 if same else 1, evidence=row['source_refs'])
         for hit in notify(values,config,markers,now):
             markers[hit['id']]=now
