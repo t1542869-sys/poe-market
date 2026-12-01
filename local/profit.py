@@ -1,0 +1,557 @@
+"""Local sessions, inventory snapshots, and reproducible profit accounting."""
+
+import csv
+import io
+import json
+import math
+import re
+import sqlite3
+from contextlib import contextmanager
+
+COINS = {
+    'C': 'Metadata/Items/Currency/CurrencyRerollRare',
+    'D': 'Metadata/Items/Currency/CurrencyModValues',
+}
+HOUR = 3600
+MAX_PRICE_AGE = 4 * HOUR
+MAX_TICK_GAP = 20
+MAX_ITEMS = 200
+MAX_UNITS = 2**53 - 1
+MAX_PRICE = 1e18
+SCHEMA_VERSION = 1
+
+
+def migrate(db, now):
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version == SCHEMA_VERSION:
+        return
+    if version != 0:
+        raise ValueError('本機資料庫版本不相容')
+    db.executescript(f"""
+        BEGIN IMMEDIATE;
+        ALTER TABLE market ADD COLUMN observed_at INTEGER;
+        ALTER TABLE market ADD COLUMN price_origin TEXT;
+        UPDATE market SET observed_at = {int(now)}, price_origin = 'GGG（既有本機資料）';
+        CREATE TABLE profit_sessions(
+            id INTEGER PRIMARY KEY, realm TEXT NOT NULL, league TEXT NOT NULL,
+            quote TEXT NOT NULL, strategy TEXT NOT NULL, scope TEXT NOT NULL,
+            items TEXT NOT NULL, tabs TEXT NOT NULL, cadence INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, state TEXT NOT NULL, ended_at INTEGER,
+            elapsed INTEGER NOT NULL DEFAULT 0, clock_at INTEGER,
+            retry_at INTEGER, status TEXT, revision INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE UNIQUE INDEX profit_running ON profit_sessions(state) WHERE state = 'running';
+        CREATE UNIQUE INDEX profit_open ON profit_sessions(realm, league) WHERE state <> 'ended';
+        CREATE TABLE profit_snapshots(
+            id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES profit_sessions(id),
+            ts INTEGER NOT NULL, elapsed INTEGER NOT NULL, source TEXT NOT NULL,
+            request_id TEXT NOT NULL, complete INTEGER NOT NULL, reviewed INTEGER NOT NULL,
+            maps INTEGER NOT NULL, valuation TEXT NOT NULL,
+            UNIQUE(session_id, request_id), UNIQUE(session_id, elapsed)
+        );
+        CREATE TABLE profit_items(
+            snapshot_id INTEGER NOT NULL REFERENCES profit_snapshots(id),
+            item TEXT NOT NULL, units INTEGER, price TEXT NOT NULL,
+            PRIMARY KEY(snapshot_id, item)
+        );
+        CREATE TABLE profit_flows(
+            snapshot_id INTEGER NOT NULL REFERENCES profit_snapshots(id),
+            kind TEXT NOT NULL, item TEXT NOT NULL, units INTEGER NOT NULL,
+            note TEXT NOT NULL, price TEXT NOT NULL
+        );
+        CREATE TABLE profit_trades(
+            id INTEGER PRIMARY KEY, realm TEXT NOT NULL, league TEXT NOT NULL,
+            quote TEXT NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+            item TEXT NOT NULL, units INTEGER NOT NULL, settlement REAL NOT NULL,
+            basis REAL, fees REAL NOT NULL, note TEXT NOT NULL,
+            request_id TEXT NOT NULL UNIQUE
+        );
+        CREATE INDEX profit_trades_context ON profit_trades(realm, league, ts);
+        PRAGMA user_version = {SCHEMA_VERSION};
+        COMMIT;
+    """)
+
+
+@contextmanager
+def write(db):
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def text(value, limit=200, required=True):
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError('文字欄位格式或長度無效')
+    value = value.strip()
+    if required and not value:
+        raise ValueError('請填寫必填欄位')
+    return value
+
+
+def item_id(value):
+    value = text(value, 300)
+    return COINS.get(value.upper(), value)
+
+
+def integer(value, minimum=0, maximum=MAX_UNITS):
+    if isinstance(value, str) and re.fullmatch(r'[0-9]{1,16}', value.strip()):
+        value = int(value)
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError(f'請輸入 {minimum} 至 {maximum} 的整數')
+    return value
+
+
+def amount(value, optional=False):
+    if optional and value in (None, ''):
+        return None
+    if isinstance(value, bool):
+        raise ValueError('請輸入有效的非負金額')
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError('請輸入有效的非負金額') from None
+    if not math.isfinite(result) or not 0 <= result <= MAX_PRICE:
+        raise ValueError('請輸入有效的非負金額')
+    return result
+
+
+def recover(db):
+    with db:
+        db.execute("""
+            UPDATE profit_sessions SET state='paused', clock_at=NULL, status='程式重啟，請繼續計時'
+            WHERE state='running'
+        """)
+
+
+def advance(db, now):
+    """Credit short, consecutive checkpoints while the local process is running."""
+    row = db.execute("SELECT id,clock_at FROM profit_sessions WHERE state='running'").fetchone()
+    if row is None:
+        return
+    gap = now - row['clock_at']
+    if 0 <= gap <= MAX_TICK_GAP:
+        db.execute('UPDATE profit_sessions SET elapsed=elapsed+?, clock_at=? WHERE id=?',
+                   (gap, now, row['id']))
+    else:
+        db.execute("""
+            UPDATE profit_sessions SET state='paused',clock_at=NULL,status='計時中斷，請繼續計時',
+                revision=revision+1 WHERE id=?
+        """, (row['id'],))
+
+
+def session_row(db, sid, realm, league):
+    session = db.execute('SELECT * FROM profit_sessions WHERE id=? AND realm=? AND league=?',
+                         (sid, realm, league)).fetchone()
+    if session is None:
+        raise ValueError('找不到這個遊戲及聯盟的收益場次')
+    return session
+
+
+def start(db, realm, league, form, now):
+    league = text(league)
+    quote = form['quote']
+    cadence = integer(form['cadence'])
+    if realm not in ('poe1', 'poe2') or quote not in COINS or cadence not in (15, 30):
+        raise ValueError('遊戲、計價幣或提醒間隔無效')
+    items = {}
+    for line in text(form['items'], 40_000).splitlines():
+        if not line.strip():
+            continue
+        raw, _, match = line.partition('|')
+        item = item_id(raw)
+        if item in items:
+            raise ValueError('監控道具 ID 重複')
+        items[item] = text(match, required=False)
+    if not 1 <= len(items) <= MAX_ITEMS:
+        raise ValueError(f'請選擇 1 至 {MAX_ITEMS} 種道具')
+    tabs = form.get('tabs', [])
+    if (not isinstance(tabs, list) or len(tabs) > 8
+            or any(not isinstance(t, str) or not re.fullmatch(r'[0-9a-f]{10}(?:/[0-9a-f]{10})?', t) for t in tabs)
+            or len(set(tabs)) != len(tabs)
+            or any('/' in tab and tab.split('/')[0] in tabs for tab in tabs)):
+        raise ValueError('請選擇最多 8 個互不重疊的倉庫頁')
+    if tabs and (realm != 'poe1' or not all(items.values()) or len(set(items.values())) != len(items)):
+        raise ValueError('PoE1 自動讀取需要為每種道具指定唯一的官方英文 baseType')
+    with write(db):
+        advance(db, now)
+        try:
+            result = db.execute("""
+                INSERT INTO profit_sessions(realm,league,quote,strategy,scope,items,tabs,cadence,
+                                            created_at,state,clock_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'running',?)
+            """, (realm, league, quote, text(form['strategy']), text(form['scope']),
+                  json.dumps(items, ensure_ascii=False), json.dumps(sorted(tabs)), cadence * 60, now, now))
+        except sqlite3.IntegrityError:
+            raise ValueError('請先暫停正在計時的場次，或結束同聯盟的既有場次') from None
+        return result.lastrowid
+
+
+def transition(db, realm, league, sid, action, now):
+    with write(db):
+        advance(db, now)
+        row = session_row(db, sid, realm, league)
+        transitions = {('running', 'pause'): 'paused', ('paused', 'pause'): 'paused',
+                       ('paused', 'resume'): 'running', ('running', 'end'): 'ended',
+                       ('paused', 'end'): 'ended'}
+        state = transitions.get((row['state'], action))
+        if state is None:
+            raise ValueError('這個場次無法執行該操作')
+        try:
+            db.execute('UPDATE profit_sessions SET state=?, clock_at=?, ended_at=?, status=NULL, revision=revision+1 WHERE id=?',
+                       (state, now if state == 'running' else None, now if state == 'ended' else None, sid))
+        except sqlite3.IntegrityError:
+            raise ValueError('請先暫停其他正在計時的場次') from None
+
+
+def market_leg(db, realm, league, item, quote, at):
+    row = db.execute("""
+        SELECT hour,observed_at,price,price_origin FROM market
+        WHERE realm=? AND league=? AND item=? AND quote=?
+          AND hour BETWEEN ? AND ? AND observed_at<=? AND price>0
+        ORDER BY hour DESC LIMIT 1
+    """, (realm, league, item, quote, at - HOUR - MAX_PRICE_AGE, at - HOUR, at)).fetchone()
+    if row is None:
+        return None
+    return dict(row, start=item, end=quote)
+
+
+def price_at(db, session, item, at, manual=None):
+    quote = COINS[session['quote']]
+    if item == quote:
+        return {'value': 1, 'source': 'quote', 'legs': []}
+    realm, league = session['realm'], session['league']
+    direct = market_leg(db, realm, league, item, quote, at)
+    if direct:
+        return {'value': direct['price'], 'source': 'exchange', 'legs': [direct]}
+    bridge = COINS['D' if session['quote'] == 'C' else 'C']
+    if bridge != item:
+        first = market_leg(db, realm, league, item, bridge, at)
+        second = market_leg(db, realm, league, bridge, quote, at) if first else None
+        if first and second:
+            return {'value': first['price'] * second['price'], 'source': 'exchange', 'legs': [first, second]}
+    if manual is not None:
+        return {'value': manual, 'source': 'manual', 'legs': [], 'at': at}
+    old = db.execute("""
+        SELECT 1 FROM market WHERE realm=? AND league=? AND item=? AND quote IN (?,?)
+          AND hour<=? AND observed_at<=? LIMIT 1
+    """, (realm, league, item, quote, bridge, at - HOUR, at)).fetchone()
+    return {'value': None, 'source': 'stale_or_no_route' if old else 'missing', 'legs': []}
+
+
+def csv_items(raw):
+    reader = csv.DictReader(io.StringIO(raw.lstrip('\ufeff'), newline=''))
+    if reader.fieldnames not in (['item', 'quantity'], ['item', 'quantity', 'price']):
+        raise ValueError('CSV 欄位需為 item,quantity 或 item,quantity,price')
+    items = {}
+    for row in reader:
+        if None in row or row['quantity'] is None:
+            raise ValueError('CSV 欄位數量不符')
+        item = item_id(row['item'])
+        if item in items:
+            raise ValueError('CSV 道具 ID 重複')
+        items[item] = {'quantity': row['quantity'], 'price': row.get('price')}
+    return items
+
+
+def item_values(db, session, form, source, now):
+    given = csv_items(form['csv']) if source == 'csv' else form['values']
+    items = json.loads(session['items'])
+    if not isinstance(given, dict) or given.keys() - items.keys():
+        raise ValueError('快照含監控範圍以外的道具')
+    result = {}
+    for item in items:
+        row = given.get(item, {})
+        raw = row.get('quantity')
+        units = None if raw in (None, '') else integer(raw)
+        price = price_at(db, session, item, now, amount(row.get('price'), optional=True))
+        result[item] = {'units': units, 'price': price}
+    if all(row['units'] is None for row in result.values()):
+        raise ValueError('請填寫至少一種道具的數量，確認為零時請輸入 0')
+    if source == 'auto' and any(row['units'] is None for row in result.values()):
+        raise ValueError('倉庫資料不完整，本次未保存')
+    return result
+
+
+def saved_items(db, snapshot_id):
+    return {
+        row['item']: {'units': row['units'], 'price': json.loads(row['price'])}
+        for row in db.execute('SELECT * FROM profit_items WHERE snapshot_id=? ORDER BY item', (snapshot_id,))
+    }
+
+
+def preceding(db, sid, snapshot_id=None):
+    return db.execute("""
+        SELECT * FROM profit_snapshots WHERE session_id=? AND (? IS NULL OR id<?)
+        ORDER BY id DESC LIMIT 1
+    """, (sid, snapshot_id, snapshot_id)).fetchone()
+
+
+def interval(db, session, previous, current, at, flows, reviewed, preserved_prices=None):
+    unknown = [item for item, row in current.items() if row['units'] is None]
+    unpriced = [item for item, row in current.items() if row['units'] and row['price']['value'] is None]
+    summary = dict(state='baseline', unknown=unknown, unpriced=unpriced, comparable=0, total=0,
+                   quantity=None, change=None, asset=None, external=None, outside_cost=None, inside_cost=None, net=None,
+                   missing=[], references={}, covered_values={})
+    if previous is None:
+        if flows:
+            raise ValueError('期初快照尚無區間可登記移轉或成本')
+        return summary, []
+
+    old = saved_items(db, previous['id'])
+    base_prices = {}
+    net_qty, price_change = [], []
+    missing = []
+    active_items = {item for item, row in current.items() if row['units'] or old[item]['units']}
+    coverage_items = active_items | set(unknown) | {item for item, row in old.items() if row['units'] is None}
+    for item in coverage_items:
+        q0, q1 = old[item]['units'], current[item]['units']
+        p0, p1 = old[item]['price'], current[item]['price']
+        if q0 is None or q1 is None:
+            missing.append(item)
+            continue
+        if p0['value'] is None and q0 == 0 and p1['value'] is not None:
+            p0 = dict(p1, reference_at=at)
+            summary['references'][item] = p0
+        if p0['value'] is None or (q1 != 0 and p1['value'] is None):
+            missing.append(item)
+            continue
+        base_prices[item] = p0
+        quantity_value = (q1 - q0) * p0['value']
+        hold_value = q1 * (p1['value'] - p0['value']) if q1 else 0
+        net_qty.append(quantity_value)
+        price_change.append(hold_value)
+        summary['covered_values'][item] = {'quantity': quantity_value, 'change': hold_value}
+
+    priced_flows = []
+    external, costs, inside = [], [], []
+    flow_missing = False
+    preserved_prices = preserved_prices or {}
+    for flow in flows:
+        kind = flow['kind']
+        if kind not in ('in', 'out', 'outside_cost', 'inside_cost', 'internal'):
+            raise ValueError('移轉或成本類型無效')
+        item = item_id(flow['item'])
+        units = integer(flow['units'], minimum=1)
+        if kind == 'internal':
+            price = {'value': None, 'source': 'internal', 'legs': []}
+        else:
+            if kind != 'outside_cost' and item not in current:
+                raise ValueError('轉入或轉出的道具須在此場次的監控範圍內')
+            price = base_prices.get(item) or (old[item]['price'] if item in old else
+                                            preserved_prices.get((kind, item)) or
+                                            price_at(db, session, item, previous['ts']))
+            value = price['value']
+            if value is None:
+                if kind != 'inside_cost':
+                    flow_missing = True
+                    missing.append(item)
+            elif kind == 'inside_cost':
+                inside.append(units * value)
+            elif kind == 'outside_cost':
+                costs.append(units * value)
+            else:
+                external.append(units * value * (1 if kind == 'in' else -1))
+        priced_flows.append((kind, item, units, text(flow.get('note', ''), required=False), price))
+
+    has_trades = db.execute("""
+        SELECT 1 FROM profit_trades WHERE realm=? AND league=? AND ts>=? AND ts<=? LIMIT 1
+    """, (session['realm'], session['league'], previous['ts'], at)).fetchone() is not None
+    comparable = len(net_qty)
+    scope_complete = not unknown and previous['complete']
+    qty_value = math.fsum(net_qty) if comparable or not coverage_items else None
+    holding = math.fsum(price_change) if qty_value is not None else None
+    outside = math.fsum(costs) if not flow_missing else None
+    net_external = math.fsum(external) if not flow_missing else None
+    if not scope_complete or missing:
+        state = 'incomplete'
+    elif not reviewed or has_trades:
+        state = 'unclassified'
+    else:
+        state = 'farming'
+    summary.update(state=state, comparable=comparable, total=len(coverage_items),
+                   quantity=qty_value, change=holding, asset=qty_value + holding if holding is not None else None,
+                   external=net_external, outside_cost=outside,
+                   inside_cost=None if any(f[0] == 'inside_cost' and f[4]['value'] is None for f in priced_flows)
+                   else math.fsum(inside),
+                   net=qty_value - net_external - outside if state == 'farming' else None,
+                   missing=sorted(set(missing)))
+    return summary, priced_flows
+
+
+def save_flows(db, snapshot_id, flows):
+    db.execute('DELETE FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))
+    db.executemany('INSERT INTO profit_flows VALUES(?,?,?,?,?,?)', [
+        (snapshot_id, kind, item, units, note, json.dumps(price, ensure_ascii=False))
+        for kind, item, units, note, price in flows
+    ])
+
+
+def review_fields(form):
+    reviewed = form.get('reviewed', False)
+    if type(reviewed) is not bool:
+        raise ValueError('分類格式無效')
+    maps = integer(form.get('maps', 0), maximum=100_000)
+    flows = form.get('flows', [])
+    if not isinstance(flows, list) or len(flows) > MAX_ITEMS:
+        raise ValueError('移轉記錄數量無效')
+    return reviewed, maps, flows
+
+
+def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=None, revision=None):
+    with write(db):
+        advance(db, now)
+        session = session_row(db, sid, realm, league)
+        existing = db.execute('SELECT id FROM profit_snapshots WHERE session_id=? AND request_id=?',
+                              (sid, key)).fetchone()
+        if existing:
+            return existing['id']
+        if session['state'] == 'ended':
+            raise ValueError('場次已結束')
+        previous = preceding(db, sid)
+        if source == 'auto':
+            if (session['state'] != 'running' or revision != session['revision']
+                    or (previous['id'] if previous else 0) != due_from):
+                return None
+            if previous and session['elapsed'] - previous['elapsed'] < session['cadence']:
+                return None
+        if previous and (session['elapsed'] <= previous['elapsed'] or now < previous['ts']):
+            raise ValueError('本區間尚無新增有效時間，請先繼續計時')
+        items = item_values(db, session, form, source, now)
+        reviewed, maps, flows = review_fields(form)
+        summary, priced_flows = interval(db, session, previous, items, now, flows, reviewed)
+        result = db.execute("""
+            INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation)
+            VALUES(?,?,?,?,?,?,?,?,?)
+        """, (sid, now, session['elapsed'], source, key, not summary['unknown'], reviewed, maps,
+              json.dumps(summary, ensure_ascii=False)))
+        snapshot_id = result.lastrowid
+        db.executemany('INSERT INTO profit_items VALUES(?,?,?,?)', [
+            (snapshot_id, item, row['units'], json.dumps(row['price'], ensure_ascii=False))
+            for item, row in items.items()
+        ])
+        save_flows(db, snapshot_id, priced_flows)
+        db.execute('UPDATE profit_sessions SET retry_at=NULL, status=NULL WHERE id=?', (sid,))
+        return snapshot_id
+
+
+def review(db, realm, league, sid, snapshot_id, form):
+    with write(db):
+        session = session_row(db, sid, realm, league)
+        row = db.execute('SELECT * FROM profit_snapshots WHERE id=? AND session_id=?', (snapshot_id, sid)).fetchone()
+        if row is None:
+            raise ValueError('找不到這筆快照')
+        previous = preceding(db, sid, snapshot_id)
+        if previous is None:
+            raise ValueError('期初快照沒有區間可分類')
+        reviewed, maps, flows = review_fields(form)
+        items = saved_items(db, snapshot_id)
+        preserved = {(flow['kind'], flow['item']): json.loads(flow['price']) for flow in
+                     db.execute('SELECT kind,item,price FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))}
+        summary, priced_flows = interval(db, session, previous, items, row['ts'], flows, reviewed, preserved)
+        save_flows(db, snapshot_id, priced_flows)
+        db.execute('UPDATE profit_snapshots SET reviewed=?,maps=?,valuation=? WHERE id=?',
+                   (reviewed, maps, json.dumps(summary, ensure_ascii=False), snapshot_id))
+
+
+def trade(db, realm, league, form, now):
+    quote, kind = form['quote'], form['kind']
+    if quote not in COINS or kind not in ('sale', 'buy', 'exchange'):
+        raise ValueError('計價幣或交易類型無效')
+    basis = amount(form.get('basis'), optional=True) if kind == 'sale' else None
+    with db:
+        db.execute("""
+            INSERT INTO profit_trades(realm,league,quote,ts,kind,item,units,settlement,basis,fees,note,request_id)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING
+        """, (realm, text(league), quote, now, kind, item_id(form['item']), integer(form['units'], 1),
+              amount(form['settlement']), basis, amount(form.get('fees', 0)),
+              text(form.get('note', ''), required=False), text(form['key'], 100)))
+
+
+def automatic_candidate(db, now):
+    with write(db):
+        advance(db, now)
+        session = db.execute("""
+            SELECT * FROM profit_sessions WHERE state='running' AND tabs<>'[]'
+            AND (retry_at IS NULL OR retry_at<=?)
+        """, (now,)).fetchone()
+        if session is None:
+            return None
+        last = preceding(db, session['id'])
+        if last and session['elapsed'] - last['elapsed'] < session['cadence']:
+            return None
+        return session, last['id'] if last else 0
+
+
+def automatic_failure(db, sid, message, retry_at):
+    with db:
+        db.execute('UPDATE profit_sessions SET status=?, retry_at=? WHERE id=? AND state=\'running\'',
+                   (message, retry_at, sid))
+
+
+def active_session(db, realm, league):
+    row = db.execute("SELECT * FROM profit_sessions WHERE realm=? AND league=? AND state<>'ended'",
+                     (realm, league)).fetchone()
+    if row is None:
+        return None
+    session = dict(row)
+    session['items'] = json.loads(session['items'])
+    session['tabs'] = json.loads(session['tabs'])
+    previous = preceding(db, session['id'])
+    session['previous'] = saved_items(db, previous['id']) if previous else {}
+    session['has_baseline'] = previous is not None
+    session['last_snapshot_id'] = previous['id'] if previous else 0
+    session['remaining'] = max(0, (previous['elapsed'] if previous else 0)
+                               + session['cadence'] - session['elapsed'])
+    return session
+
+
+def view(db, realm, league, include_history=True):
+    session = active_session(db, realm, league)
+    if not include_history:
+        return dict(session=session)
+    history = []
+    rows = db.execute("""
+        SELECT p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,
+               s.strategy,s.scope,s.quote,s.items,s.tabs
+        FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
+        WHERE s.realm=? AND s.league=? ORDER BY p.session_id,p.id
+    """, (realm, league))
+    previous_elapsed = {}
+    for row in rows:
+        record = dict(row)
+        valuation = json.loads(record['valuation'])
+        # The per-item prices and contributions are loaded only for a selected snapshot.
+        record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
+                               'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
+        items = sorted(json.loads(record.pop('items')))
+        tabs = json.loads(record.pop('tabs'))
+        record['scope_key'] = json.dumps([record['scope'], items, tabs], ensure_ascii=False)
+        sid = record['session_id']
+        record['seconds'] = record['elapsed'] - previous_elapsed.get(sid, record['elapsed'])
+        previous_elapsed[sid] = record['elapsed']
+        history.append(record)
+    trades = []
+    for row in db.execute('SELECT * FROM profit_trades WHERE realm=? AND league=? ORDER BY id DESC', (realm, league)):
+        trade_row = dict(row)
+        trade_row['realized'] = (row['settlement'] - row['basis'] - row['fees']
+                                 if row['kind'] == 'sale' and row['basis'] is not None else None)
+        del trade_row['request_id']
+        trades.append(trade_row)
+    history.sort(key=lambda record: (record['ts'], record['id']), reverse=True)
+    return dict(session=session, history=history, trades=trades)
+
+
+def detail(db, realm, league, sid, snapshot_id):
+    session_row(db, sid, realm, league)
+    row = db.execute('SELECT * FROM profit_snapshots WHERE id=? AND session_id=?', (snapshot_id, sid)).fetchone()
+    if row is None:
+        raise ValueError('找不到這筆快照')
+    flows = [dict(flow, price=json.loads(flow['price'])) for flow in
+             db.execute('SELECT kind,item,units,note,price FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))]
+    return dict(items=saved_items(db, snapshot_id), flows=flows, reviewed=bool(row['reviewed']),
+                maps=row['maps'], valuation=json.loads(row['valuation']),
+                baseline=preceding(db, sid, snapshot_id) is None)

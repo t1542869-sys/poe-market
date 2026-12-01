@@ -1,0 +1,433 @@
+'use strict';
+
+(() => {
+  const state = {
+    realm: '', league: '', data: null, sessionKey: '', csv: null,
+    snapshotKey: null, tradeKey: null, review: null, version: 0,
+  };
+  const coins = {
+    'Metadata/Items/Currency/CurrencyRerollRare': 'Chaos Orb',
+    'Metadata/Items/Currency/CurrencyModValues': 'Divine Orb',
+  };
+  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）'};
+  const classifications = {
+    baseline: '期初基準', incomplete: '資料不完整', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
+  };
+  const flowKinds = {in: '範圍外轉入', out: '轉往範圍外', inside_cost: '範圍內消耗',
+    outside_cost: '範圍外支付成本', internal: '範圍內移轉'};
+  const tradeKinds = {sale: '出售', buy: '買入', exchange: '換幣'};
+  const show = (id, visible) => { $(id).hidden = !visible; };
+  const message = text => { $('pMessage').textContent = text; };
+  const context = () => ({realm: state.realm, league: state.league});
+  const itemName = item => coins[item] || item;
+  const drawValue = (value, unit) => value == null ? '—' : fmt(value, 4) + ' ' + unit;
+  const key = () => crypto.randomUUID();
+  const question = extra => new URLSearchParams({...context(), ...extra});
+  const zone = () => state.data?.timezone || 'Asia/Taipei';
+
+  function timeAt(ts) {
+    if (ts == null) return '—';
+    const date = new Date(ts * 1000);
+    try {
+      return date.toLocaleString('zh-TW', {timeZone: zone()});
+    } catch {
+      return date.toLocaleString('zh-TW', {timeZone: 'Asia/Taipei'});
+    }
+  }
+
+  function dayAt(ts) {
+    const date = new Date(ts * 1000);
+    const localDay = timeZone => {
+      const parts = new Intl.DateTimeFormat('sv-SE', {
+        timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      }).formatToParts(date);
+      const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
+      return [fields.year, fields.month, fields.day].join('-');
+    };
+    try {
+      return localDay(zone());
+    } catch {
+      return localDay('Asia/Taipei');
+    }
+  }
+
+  async function fetchJson(path, options) {
+    const res = await fetch(path, options);
+    const result = await res.json();
+    if (!res.ok) throw Error(result.error);
+    return result;
+  }
+
+  async function send(action, fields) {
+    if (!state.data) throw Error('請先選擇遊戲與聯盟');
+    return fetchJson('/profit/' + action, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': state.data.csrf},
+      body: JSON.stringify({...context(), ...fields}),
+    });
+  }
+
+  function bind(id, action) {
+    $(id).onclick = async () => {
+      $(id).disabled = true;
+      try {
+        await action();
+      } catch (error) {
+        message(error.message);
+      } finally {
+        $(id).disabled = false;
+      }
+    };
+  }
+
+  let loadedReports = '';
+  let lastReportsAt = 0;
+  async function refresh(full = true) {
+    if (Date.now() - lastReportsAt >= 60000) full = true;
+    const version = ++state.version;
+    try {
+      const data = await fetchJson('/profit?' + question(full ? {} : {history: 0}));
+      if (version !== state.version) return;
+      if (!full && [data.session?.id, data.session?.last_snapshot_id].join('/') !==
+          [state.data?.session?.id, state.data?.session?.last_snapshot_id].join('/')) {
+        return refresh();
+      }
+      if (full) lastReportsAt = Date.now();
+      state.data = {...state.data, ...data};
+      renderSession();
+      if (!full) return;
+      const reportVersion = JSON.stringify([data.timezone, data.history, data.trades]);
+      if (reportVersion !== loadedReports) {
+        loadedReports = reportVersion;
+        renderReports();
+      }
+    } catch (error) {
+      if (version === state.version) message(error.message);
+    }
+  }
+
+  window.loadProfit = (realm, league) => {
+    const marketItems = [...new Set((d.market || []).map(row => row.item))].sort();
+    if (JSON.stringify(marketItems) !== $('pItemPicker').dataset.items) {
+      $('pItemPicker').dataset.items = JSON.stringify(marketItems);
+      options($('pItemPicker'), marketItems, $('pItemPicker').value, itemName);
+    }
+    if (state.realm === realm && state.league === league) return;
+    Object.assign(state, {realm, league, data: null, csv: null, snapshotKey: null, tradeKey: null, review: null});
+    $('pContext').textContent = (realm === 'poe2' ? 'PoE2' : 'PoE1') + ' ／ ' + (league || '請先輸入聯盟並切換');
+    $('pTabs').replaceChildren();
+    show('pDetail', false);
+    show('pActive', false);
+    show('pNew', false);
+    show('pOAuth', realm === 'poe1');
+    for (const id of ['pCurve', 'pDaily', 'pStrategies', 'pHistory', 'pTrades', 'pRealized']) $(id).replaceChildren();
+    loadedReports = '';
+    message('');
+    refresh();
+  };
+
+  function resetSnapshotDraft() {
+    state.csv = null;
+    state.snapshotKey = null;
+    $('pFile').value = '';
+    $('pCsvSelected').textContent = 'CSV 欄位為 item,quantity，可加 price';
+    $('pReviewed').checked = false;
+    $('pMaps').value = 0;
+    $('pFlows').replaceChildren();
+    show('pQuantities', true);
+    $('pQuantities').querySelectorAll('input').forEach(input => { input.value = ''; });
+  }
+
+  function renderSession() {
+    const data = state.data;
+    const session = data.session;
+    const sessionKey = JSON.stringify([state.realm, state.league, session?.id]);
+    const oauth = data.stash;
+    if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
+    if (document.activeElement !== $('pClient') && !$('pClient').value) $('pClient').value = data.oauth_client || '';
+    const status = oauth.connected ? 'PoE1 已授權（權杖僅存於本次執行的記憶體）' :
+      '待授權。使用已向 GGG 註冊的公開 client_id；GGG 目前公告暫停受理新申請。';
+    $('pOAuthState').textContent = status + (oauth.retry_at * 1000 > Date.now() ? ' 暫停至 ' + timeAt(oauth.retry_at) : '');
+    show('pStashChoices', state.realm === 'poe1' && oauth.connected);
+    show('pNew', !session);
+    show('pActive', !!session);
+    if (sessionKey !== state.sessionKey) {
+      state.sessionKey = sessionKey;
+      resetSnapshotDraft();
+      if (session) {
+        $('pReportCoin').value = session.quote;
+        loadedReports = '';
+        $('pQuantities').innerHTML = Object.keys(session.items).map(item =>
+          `<tr data-item="${esc(item)}"><td>${esc(itemName(item))}</td>
+            <td><input aria-label="${esc(itemName(item))} 數量" type="number" min="0" step="1"></td>
+            <td><input aria-label="${esc(itemName(item))} 人工單價" type="number" min="0" step="any"></td></tr>`
+        ).join('');
+      }
+    }
+    if (!session) return;
+    const running = session.state === 'running';
+    const auto = session.tabs.length > 0;
+    $('pSession').textContent = [session.strategy, session.scope, session.quote, auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
+    show('pPause', running);
+    show('pResume', !running);
+    show('pEntryReview', session.has_baseline);
+    show('pReuse', session.has_baseline);
+    $('pSnapshotHeading').textContent = session.has_baseline ? '儲存區間快照' : '建立期初快照';
+    const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    const wait = !running ? '已暫停' : !session.has_baseline ? '尚待建立期初快照' :
+      session.remaining ? '距下次快照 ' + clock(session.remaining) :
+        auto && oauth.connected ? '自動快照待處理' : '時間到，請儲存快照';
+    const note = session.status || (auto && !oauth.connected ? '倉庫未授權，可繼續手動記錄' : '');
+    $('pClock').textContent = ['有效時間 ' + clock(session.elapsed), wait, note].filter(Boolean).join(' ｜ ');
+    if (running && session.has_baseline && !session.remaining && (!auto || !oauth.connected || note)) {
+      const marker = `poe-profit-reminder-${session.id}-${session.last_snapshot_id}`;
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted'
+          && sessionStorage.getItem(marker) !== 'sent') {
+        sessionStorage.setItem(marker, 'sent');
+        try { new Notification('PoE Analytics：請儲存收益快照'); } catch { /* The page still shows the reminder. */ }
+      }
+    }
+  }
+
+  function addFlow(container, flow = {}) {
+    const row = document.createElement('div');
+    row.innerHTML = `
+      <label>類型 <select>
+        <option value="in">範圍外轉入</option><option value="out">轉往範圍外</option>
+        <option value="inside_cost">範圍內消耗</option><option value="outside_cost">範圍外支付成本</option>
+        <option value="internal">範圍內移轉</option>
+      </select></label>
+      <label>道具 ID <input value="${esc(flow.item || '')}" placeholder="C、D 或市場 ID"></label>
+      <label>數量 <input type="number" min="1" step="1" value="${esc(flow.units || '')}"></label>
+      <label>備註 <input value="${esc(flow.note || '')}"></label>
+      <button type="button">刪除此列</button>`;
+    row.querySelector('select').value = flow.kind || 'in';
+    row.querySelector('button').onclick = () => row.remove();
+    $(container).append(row);
+  }
+
+  function flowValues(container) {
+    return Array.from($(container).children, row => {
+      const [item, units, note] = row.querySelectorAll('input');
+      return {kind: row.querySelector('select').value, item: item.value, units: units.value, note: note.value};
+    });
+  }
+
+  function renderReports() {
+    if (!state.data) return;
+    const coin = $('pReportCoin').value;
+    const history = state.data.history.filter(record => record.quote === coin);
+    const daily = new Map();
+    const strategies = new Map();
+    const complete = history.filter(record => record.valuation.net != null && record.seconds > 0);
+    function accumulate(groups, grouping, record, label) {
+      const summary = groups.get(grouping) || {label, seconds: 0, maps: 0, amount: 0, intervals: 0};
+      summary.seconds += record.seconds;
+      summary.maps += record.maps;
+      summary.amount += record.valuation.net;
+      summary.intervals++;
+      groups.set(grouping, summary);
+    }
+    for (const record of complete) {
+      const day = dayAt(record.ts);
+      accumulate(daily, day, record, [day]);
+      const scopeKey = JSON.stringify([record.scope_key, record.strategy]);
+      const items = JSON.parse(record.scope_key)[1];
+      accumulate(strategies, scopeKey, record, [record.strategy, `${record.scope}（${items.length} 種道具）`]);
+    }
+    const summarize = row => [drawValue(row.amount, coin), drawValue(row.amount * 3600 / row.seconds, coin),
+      drawValue(row.maps ? row.amount / row.maps : null, coin), fmt(row.seconds / 60), row.maps, row.intervals];
+    const heads = ['淨收益', '每小時', '每場', '有效分鐘', '場數', '有效區間'];
+    table('pDaily', ['日期', ...heads], [...daily.values()].map(row => [...row.label, ...summarize(row)]));
+    table('pStrategies', ['策略', '監控範圍', ...heads], [...strategies.values()].map(row =>
+      [...row.label.map(esc), ...summarize(row)]));
+    let cumulative = 0;
+    chart('pCurve', '累計刷圖淨收益（' + coin + '）',
+      [...complete].reverse().map(row => [row.ts, cumulative += row.valuation.net]), Infinity, timeAt);
+    table('pHistory', ['快照時間', '策略與來源', '分類', '有效分鐘／場數', '淨收益', '每小時', '每場',
+      '數量變動', '持有價差', '可比資產變化', '外部淨流入', '範圍內耗材', '範圍外成本', '估價覆蓋', '明細'],
+      history.map(row => {
+        const v = row.valuation;
+        return [
+          esc(timeAt(row.ts)), esc(row.strategy + ' ／ ' + sources[row.source]), classifications[v.state],
+          `${fmt(row.seconds / 60)} / ${row.maps}`, drawValue(v.net, coin),
+          drawValue(v.net == null || !row.seconds ? null : v.net * 3600 / row.seconds, coin),
+          drawValue(v.net == null || !row.maps ? null : v.net / row.maps, coin),
+          ...[v.quantity, v.change, v.asset, v.external, v.inside_cost, v.outside_cost].map(value => drawValue(value, coin)),
+          v.state === 'baseline' ? '—' : `${v.comparable} / ${v.total}`,
+          `<button data-snapshot="${row.id}">查看</button>`,
+        ];
+      }));
+    $('pHistory').querySelectorAll('button').forEach(button => {
+      button.onclick = () => details(history.find(row => row.id === +button.dataset.snapshot)).catch(error => message(error.message));
+    });
+
+    const trades = state.data.trades.filter(row => row.quote === coin);
+    table('pTrades', ['登記時間', '類型', '道具', '數量', '收付', '出售成本', '費用', '已實現收益', '備註'],
+      trades.map(row => [esc(timeAt(row.ts)), tradeKinds[row.kind], esc(itemName(row.item)), fmt(row.units, 0),
+        ...[row.settlement, row.basis, row.fees, row.realized].map(value => drawValue(value, coin)), esc(row.note)]));
+    const realized = trades.filter(row => row.realized != null);
+    $('pRealized').textContent = realized.length ?
+      '已實現收益合計 ' + drawValue(realized.reduce((sum, row) => sum + row.realized, 0), coin) :
+      '尚無成本已知的出售紀錄';
+  }
+
+  function priceLabel(price) {
+    if (price.source === 'quote') return '計價幣';
+    if (price.source === 'manual') return '人工估價 ' + timeAt(price.at);
+    if (price.source === 'stale_or_no_route') return '未估價：價格過期或缺少換算路徑';
+    if (price.source === 'missing') return '未估價：無成交價';
+    if (price.source === 'internal') return '範圍內移轉';
+    return price.legs.map(leg => {
+      const origin = leg.price_origin + ' ';
+      return origin + itemName(leg.start) + ' → ' + itemName(leg.end) + ' @ ' + timeAt(leg.hour) +
+        '（本機取得 ' + timeAt(leg.observed_at) + '）';
+    }).join('；');
+  }
+
+  async function details(row) {
+    const requestContext = state.sessionKey;
+    const result = await fetchJson('/profit/snapshot?' + question({sid: row.session_id, snapshot: row.id}));
+    if (state.sessionKey !== requestContext) return;
+    state.review = row;
+    show('pDetail', true);
+    show('pReview', !result.baseline);
+    const v = result.valuation;
+    const warnings = [...new Set([...v.unknown, ...v.unpriced, ...v.missing])];
+    $('pDetailTime').textContent = timeAt(row.ts) + ' ｜ ' + row.scope +
+      (warnings.length ? ' ｜ 缺失或不可比 ' + warnings.map(itemName).join('、') : '');
+    const items = Object.entries(result.items).map(([item, value]) => {
+      const reference = v.references[item];
+      return [esc(itemName(item)), value.units == null ? '缺失' : fmt(value.units, 0),
+        drawValue(value.price.value, row.quote), esc(priceLabel(value.price)),
+        reference ? esc(drawValue(reference.value, row.quote) + ' 期初參考（期初數量 0；' +
+          timeAt(reference.reference_at) + '）') : '—'];
+    });
+    table('pDetailsTable', ['道具', '數量', '估值單價', '來源、路徑與價格時段', '新增品項參考價'], items);
+    table('pFlowTable', ['移轉／耗材', '道具', '數量', '基準單價', '來源與時間', '備註'],
+      result.flows.map(flow => [flowKinds[flow.kind], esc(itemName(flow.item)), fmt(flow.units, 0),
+        drawValue(flow.price.value, row.quote), esc(priceLabel(flow.price)), esc(flow.note)]));
+    show('pFlowTable', result.flows.length > 0);
+    $('pReviewChecked').checked = result.reviewed;
+    $('pReviewMaps').value = result.maps;
+    $('pReviewFlows').replaceChildren();
+    result.flows.forEach(flow => addFlow('pReviewFlows', flow));
+    $('pDetail').scrollIntoView({block: 'nearest'});
+  }
+
+  async function resync(action, fields, confirmation) {
+    await send(action, fields);
+    message(confirmation);
+    await refresh();
+  }
+
+  bind('pSetZone', async () => {
+    const timezone = $('pZone').value.trim();
+    new Intl.DateTimeFormat('zh-TW', {timeZone: timezone});
+    await resync('timezone', {timezone}, '時區已儲存');
+  });
+  bind('pNotify', async () => {
+    if (typeof Notification === 'undefined') throw Error('這個瀏覽器未提供桌面通知');
+    const permission = await Notification.requestPermission();
+    message(permission === 'granted' ? '已啟用桌面提醒' : '提醒會顯示在此頁');
+  });
+  bind('pConnect', async () => {
+    const response = await send('oauth_begin', {client_id: $('pClient').value.trim()});
+    window.location.assign(response.url);
+  });
+  bind('pLogout', async () => {
+    $('pTabs').replaceChildren();
+    await resync('oauth_logout', {}, '已清除本機授權。需要撤銷時，可在 GGG 的應用程式頁面操作。');
+  });
+  bind('pLoadTabs', async () => {
+    const {league, realm} = context();
+    const {tabs} = await send('stash_tabs', {});
+    if (state.league !== league || state.realm !== realm) return;
+    $('pTabs').innerHTML = tabs.length ? tabs.map(tab =>
+      `<label><input type="checkbox" value="${esc(tab.id)}">${esc(tab.name)}</label>`).join('') : '此聯盟沒有可選倉庫頁';
+  });
+  bind('pPickItem', () => {
+    const id = $('pItemPicker').value;
+    if (!id) throw Error('此聯盟沒有可選的市場道具');
+    const field = $('pItems');
+    if (field.value.split('\n').some(line => line.split('|')[0].trim() === id)) return;
+    field.value = [field.value.trim(), id].filter(Boolean).join('\n');
+  });
+  bind('pStart', async () => {
+    const tabs = Array.from($('pTabs').querySelectorAll('input:checked'), input => input.value);
+    await resync('start', {tabs, items: $('pItems').value, strategy: $('pStrategy').value,
+      scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value}, '開始計時');
+  });
+  for (const [id, action, label] of [
+    ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時'], ['pEnd', 'end', '場次已結束'],
+  ]) {
+    bind(id, () => resync(action, {session_id: state.data.session.id}, label));
+  }
+  bind('pReuse', () => {
+    resetSnapshotDraft();
+    const previous = state.data.session.previous;
+    $('pQuantities').querySelectorAll('tr').forEach(row => {
+      row.querySelector('input').value = previous[row.dataset.item]?.units ?? '';
+    });
+    message('已帶入上期數量，請核對本期變動');
+  });
+  bind('pReadCsv', async () => {
+    const file = $('pFile').files[0];
+    if (!file || file.size > 250_000) throw Error('請選擇 250 KB 以內的 CSV 檔');
+    state.csv = await file.text();
+    state.snapshotKey = null;
+    $('pCsvSelected').textContent = '本次將匯入 ' + file.name + ' 的數量與人工價格';
+    show('pQuantities', false);
+    message('準備完成，請儲存快照');
+  });
+  $('pFile').onchange = () => {
+    state.csv = null;
+    $('pCsvSelected').textContent = '按「選用 CSV 快照」載入，或填寫下方數量';
+    show('pQuantities', true);
+  };
+  $('pAddFlow').onclick = () => addFlow('pFlows');
+  $('pReviewAdd').onclick = () => addFlow('pReviewFlows');
+  bind('pSaveSnapshot', async () => {
+    const session = state.data.session;
+    const fields = {session_id: session.id, key: state.snapshotKey ||= key()};
+    if (state.csv !== null) fields.csv = state.csv;
+    else {
+      fields.values = Object.fromEntries(Array.from($('pQuantities').rows, row => {
+        const [quantity, price] = row.querySelectorAll('input');
+        return [row.dataset.item, {quantity: quantity.value, price: price.value}];
+      }));
+    }
+    if (session.has_baseline) Object.assign(fields, {
+      reviewed: $('pReviewed').checked, maps: $('pMaps').value, flows: flowValues('pFlows'),
+    });
+    await send('snapshot', fields);
+    resetSnapshotDraft();
+    show('pQuantities', true);
+    message('快照已保存');
+    await refresh();
+  });
+  bind('pReviewSave', async () => {
+    const row = state.review;
+    await resync('review', {session_id: row.session_id, snapshot_id: row.id,
+      reviewed: $('pReviewChecked').checked, maps: $('pReviewMaps').value, flows: flowValues('pReviewFlows')}, '區間分類已儲存');
+    await details(row);
+  });
+  bind('pTradeSave', async () => {
+    const fields = {key: state.tradeKey ||= key(), quote: $('pReportCoin').value};
+    for (const [name, id] of Object.entries({
+      kind: 'pTradeKind', item: 'pTradeItem', units: 'pTradeUnits', settlement: 'pSettlement',
+      basis: 'pBasis', fees: 'pFees', note: 'pTradeNote',
+    })) fields[name] = $(id).value;
+    await send('trade', fields);
+    state.tradeKey = null;
+    for (const id of ['pTradeItem', 'pTradeUnits', 'pSettlement', 'pBasis', 'pTradeNote']) $(id).value = '';
+    message('交易已保存');
+    await refresh();
+  });
+  $('pReportCoin').onchange = () => {
+    show('pDetail', false);
+    renderReports();
+  };
+  if (d.realm) window.loadProfit(d.realm, d.league);
+  setInterval(() => { if (state.realm && state.data) refresh(false); }, 5000);
+})();

@@ -1,16 +1,19 @@
 """Local read-only PoE market analytics. Python 3.10+, no dependencies."""
-import json, sqlite3, time, threading, urllib.request, urllib.parse, math, statistics, os, gzip, re, csv, io, sys, webbrowser
+import json, sqlite3, time, threading, urllib.request, urllib.parse, math, gzip, re, csv, io, sys, webbrowser, secrets
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data
+    from . import market_data, profit, stash_oauth
 else:
     import market_data
+    import profit
+    import stash_oauth
 
 ROOT=Path(__file__).resolve().parent
 DB=ROOT/'analytics.sqlite3'
 LOCK=threading.Lock()
+CSRF = secrets.token_urlsafe(32)
 STATUS={}
 HOUR = market_data.HOUR
 DIRECT_SOURCE = 'GGG Currency Exchange'
@@ -27,7 +30,9 @@ STATUS_LABELS = {
 }
 
 def db():
-    c=sqlite3.connect(DB,timeout=30); c.row_factory=sqlite3.Row; return c
+    c=sqlite3.connect(DB,timeout=30); c.row_factory=sqlite3.Row
+    c.execute('PRAGMA foreign_keys=ON')
+    return c
 
 def init():
     with db() as c:
@@ -37,6 +42,8 @@ def init():
         CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
         CREATE INDEX IF NOT EXISTS market_series ON market(realm,league,quote,item,hour);''')
         if 'material' not in [r[1] for r in c.execute('PRAGMA table_info(builds)')]:c.execute("ALTER TABLE builds ADD COLUMN material TEXT DEFAULT ''")
+        profit.migrate(c, int(time.time()))
+        profit.recover(c)
 
 def config(k,default=''):
     with db() as c:
@@ -44,6 +51,12 @@ def config(k,default=''):
 
 def save(k,v):
     with db() as c:c.execute('INSERT OR REPLACE INTO config VALUES(?,?)',(k,str(v)))
+
+STASH = stash_oauth.StashOAuth(
+    cooldown=lambda: int(config('stash_retry_at', 0)),
+    set_cooldown=lambda deadline: save('stash_retry_at', deadline),
+)
+
 
 def market_source(repo):
     return f'GitHub {repo}（GGG Currency Exchange）' if repo else DIRECT_SOURCE
@@ -56,17 +69,27 @@ def progress_key(realm, repo):
 def ingest(realm, hour, data, cursor_key=None, repo=''):
     markets = market_data.validate_markets(data['markets'])
     rows = []
+    observed = int(time.time())
+    origin = market_source(repo)
     for market in markets:
         a, b = market['market_pair']
         va, vb = (market['volume_traded'][item] for item in (a, b))
         if va and vb:
             league = market['league']
             rows.extend([
-                (realm, league, hour, a, b, float(va), float(vb), vb / va),
-                (realm, league, hour, b, a, float(vb), float(va), va / vb),
+                (realm, league, hour, a, b, float(va), float(vb), vb / va, observed, origin),
+                (realm, league, hour, b, a, float(vb), float(va), va / vb, observed, origin),
             ])
     with db() as c:
-        c.executemany('INSERT OR REPLACE INTO market VALUES(?,?,?,?,?,?,?,?)', rows)
+        c.executemany('''
+            INSERT INTO market(realm,league,hour,item,quote,units,quote_units,price,observed_at,price_origin)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(realm,league,hour,item,quote) DO UPDATE SET
+                units=excluded.units, quote_units=excluded.quote_units, price=excluded.price,
+                observed_at=excluded.observed_at, price_origin=excluded.price_origin
+            WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
+               OR excluded.price != market.price OR market.observed_at IS NULL
+        ''', rows)
         if cursor_key is not None:
             progress = dict(latest_hour=hour, last_success_at=int(time.time()),
                             last_hour_status=market_data.hour_status(markets))
@@ -220,7 +243,7 @@ def nonneg(x):
 
 def data(realm,league,quote,item):
     with db() as c:
-        leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? ORDER BY league',(realm,realm,realm))]
+        leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? UNION SELECT league FROM profit_sessions WHERE realm=? UNION SELECT league FROM profit_trades WHERE realm=? ORDER BY league',(realm,realm,realm,realm,realm))]
         if not league and leagues:league=leagues[0]
         p=(realm,league)
         quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
@@ -259,24 +282,165 @@ def data(realm,league,quote,item):
                 builds=builds, status=feed['status'], market_feed=feed,
                 enabled=config('enabled_'+realm)=='1')
 
+def clock_worker():
+    while True:
+        with db() as c, profit.write(c):
+            profit.advance(c, int(time.time()))
+        time.sleep(5)
+
+
+def try_automatic():
+    if not STASH.status()['connected']:
+        return
+    with db() as c:
+        candidate = profit.automatic_candidate(c, int(time.time()))
+    if candidate is None:
+        return
+    session, previous = candidate
+    realm, league, sid = (session[name] for name in ('realm', 'league', 'id'))
+    try:
+        counts = STASH.counts(realm, league, json.loads(session['tabs']), json.loads(session['items']))
+        values = {item: {'quantity': qty} for item, qty in counts.items()}
+        with db() as c:
+            profit.snapshot(c, realm, league, sid, f'auto-{previous}', {'values': values},
+                            int(time.time()), 'auto', due_from=previous, revision=session['revision'])
+    except (ValueError, KeyError, TypeError) as error:
+        retry_at = max(int(time.time()) + 60, STASH.blocked_until())
+        with db() as c:
+            message = str(error) if isinstance(error, ValueError) else '倉庫回應格式不完整'
+            profit.automatic_failure(c, sid, message, retry_at)
+
+
+def stash_worker():
+    while True:
+        try_automatic()
+        time.sleep(10)
+
+
+def profit_action(action, realm, league, a):
+    now = int(time.time())
+    if action == 'timezone':
+        zone = a['timezone']
+        if not isinstance(zone, str) or not re.fullmatch(r'[A-Za-z_+-]+(?:/[A-Za-z0-9_+-]+){0,2}', zone):
+            raise ValueError('請輸入有效的 IANA 時區，例如 Asia/Taipei')
+        save('profit_timezone', zone)
+        return {}
+    if action == 'oauth_begin':
+        return {'url': STASH.begin(realm, a['client_id'])}
+    if action == 'oauth_logout':
+        STASH.logout()
+        return {}
+    if action == 'stash_tabs':
+        return {'tabs': STASH.list_tabs(realm, profit.text(league))}
+    with db() as c:
+        if action == 'start':
+            if a.get('tabs') and not STASH.status()['connected']:
+                raise ValueError('請先完成 PoE1 倉庫授權')
+            return {'session_id': profit.start(c, realm, league, a, now)}
+        if action == 'trade':
+            profit.trade(c, realm, league, a, now)
+            return {}
+        sid = profit.integer(a['session_id'], 1)
+        if action in ('pause', 'resume', 'end'):
+            profit.transition(c, realm, league, sid, action, now)
+        elif action == 'snapshot':
+            key = profit.text(a['key'], 100)
+            if key.startswith('auto-'):
+                raise ValueError('快照識別碼無效')
+            source = 'csv' if 'csv' in a else 'manual'
+            return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source)}
+        elif action == 'review':
+            profit.review(c, realm, league, sid, profit.integer(a['snapshot_id'], 1), a)
+        else:
+            raise ValueError('未知收益操作')
+    return {}
+
+
 class Handler(BaseHTTPRequestHandler):
-    def reply(self,obj,code=200):
-        b=json.dumps(obj,ensure_ascii=False).encode();self.send_response(code);self.send_header('Content-Type','application/json; charset=utf-8');self.end_headers();self.wfile.write(b)
+    def valid_host(self):
+        port = self.server.server_port
+        return self.headers.get('Host') in (f'127.0.0.1:{port}', f'localhost:{port}')
+
+    def log_request(self, code='-', size='-'):
+        # The OAuth authorization code and private query parameters stay out of logs.
+        self.log_message('%s %s %s', self.command, self.path.partition('?')[0], code)
+
+    def send_local(self, code, content_type, content):
+        self.send_response(code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.end_headers()
+        self.wfile.write(content)
+
+    def reply(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_local(code, 'application/json; charset=utf-8', body)
+
     def do_GET(self):
-        u=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(u.query)
-        if u.path=='/':
-            b=(ROOT/'index.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.end_headers();self.wfile.write(b)
-        elif u.path=='/data':self.reply(data(*[q.get(k,[d])[0] for k,d in [('realm','poe1'),('league',''),('quote',''),('item','')]]))
-        else:self.reply({'error':'not found'},404)
+        if not self.valid_host():
+            return self.reply({'error': '本機來源無效'}, 403)
+        url = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(url.query)
+        if url.path == '/oauth/callback':
+            try:
+                STASH.callback(query.get('state', [''])[0], query.get('code', [''])[0])
+                self.send_response(303)
+                self.send_header('Location', '/#profit')
+                self.send_header('Referrer-Policy', 'no-referrer')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+            except stash_oauth.StashError as error:
+                self.reply({'error': str(error)}, 400)
+            return
+        origin = self.headers.get('Origin')
+        if (origin and origin != 'http://' + self.headers['Host']
+                or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+            return self.reply({'error': '本機來源無效'}, 403)
+        if url.path in ('/', '/profit.js'):
+            file = 'index.html' if url.path == '/' else 'profit.js'
+            kind = 'text/html' if url.path == '/' else 'text/javascript'
+            return self.send_local(200, kind + '; charset=utf-8', (ROOT/file).read_bytes())
+        realm = query.get('realm', ['poe1'])[0]
+        league = query.get('league', [''])[0].strip()
+        if realm not in market_data.REALMS:
+            return self.reply({'error': '遊戲代號無效'}, 400)
+        if url.path == '/data':
+            return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
+                                        query.get('item', [''])[0]), csrf=CSRF))
+        try:
+            if url.path == '/profit':
+                with db() as c:
+                    result = profit.view(c, realm, league, query.get('history') != ['0'])
+                return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
+                                       stash=STASH.status(), oauth_client=config('stash_client_id')))
+            if url.path == '/profit/snapshot':
+                with db() as c:
+                    result = profit.detail(c, realm, league, profit.integer(query.get('sid', [''])[0], 1),
+                                           profit.integer(query.get('snapshot', [''])[0], 1))
+                return self.reply(result)
+        except ValueError as error:
+            return self.reply({'error': str(error)}, 400)
+        self.reply({'error': '找不到頁面'}, 404)
+
     def do_POST(self):
-        # Reject cross-origin requests to the local service.
-        origin=self.headers.get('Origin');host=self.headers.get('Host')
-        if origin and origin!='http://'+host:return self.reply({'error':'origin'},403)
+        csrf = self.headers.get('X-CSRF-Token', '')
+        if (not self.valid_host() or self.headers.get('Origin') != 'http://' + self.headers['Host']
+                or not csrf.isascii() or not secrets.compare_digest(csrf, CSRF)):
+            return self.reply({'error': '本機來源或 CSRF 驗證失敗，請重新整理頁面'}, 403)
         try:
             n=int(self.headers.get('Content-Length','0'))
-            if n>2_000_000:raise ValueError('資料太大')
+            if not 0 < n <= 2_000_000:raise ValueError('資料大小無效')
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
+            if self.path.startswith('/profit/'):
+                action = self.path.removeprefix('/profit/')
+                result = profit_action(action, realm, league, a)
+                if action == 'oauth_begin':
+                    save('stash_client_id', a['client_id'])
+                return self.reply(dict(result, ok=True))
             if self.path=='/enable':
                 save('enabled_'+realm,'1' if a['enabled'] else '0')
                 if a['enabled']:threading.Thread(target=update,args=(realm,),daemon=True).start()
@@ -309,6 +473,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:self.reply({'error':str(e)},400)
 
 if __name__=='__main__':
-    init();server=ThreadingHTTPServer(('127.0.0.1',8765),Handler);threading.Thread(target=worker,daemon=True).start();print('PoE Analytics: http://127.0.0.1:8765',flush=True)
+    server = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
+    init()
+    for background in (worker, clock_worker, stash_worker):
+        threading.Thread(target=background, daemon=True).start()
+    print('PoE Analytics: http://127.0.0.1:8765', flush=True)
     if '--open' in sys.argv:webbrowser.open('http://127.0.0.1:8765')
     server.serve_forever()
