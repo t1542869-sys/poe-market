@@ -31,17 +31,47 @@
       .map(row => [row.hour, row.rate]), hour, utc);
   }
 
+  function routeDetail(row, data) {
+    const detail = document.createElement('details');
+    detail.append(textElement('summary', row.path.map(label).join(' → ')));
+    detail.addEventListener('toggle', () => {
+      if (!detail.open || detail.children.length > 1) return;
+      const currency = label(row.path[0]);
+      const volume = row.volume;
+      let input = data.amount;
+      const legs = document.createElement('table');
+      table(legs, ['交換', '每單位兌換', '理論投入', '理論取得', '兩側成交量', '折合起始幣成交量'],
+        row.legs.map(([rate, paid, received], index) => {
+          const from = label(row.path[index]), to = label(row.path[index + 1]);
+          const output = input * rate;
+          const cells = [
+            from + ' → ' + to, price(rate) + ' ' + to, quantity(input), quantity(output),
+            fmt(paid, 0) + ' ' + from + '／' + fmt(received, 0) + ' ' + to,
+            quantity(row.normalized[index]) + ' ' + currency + (row.normalized[index] === volume ? '（瓶頸）' : ''),
+          ];
+          input = output;
+          return cells;
+        }));
+      const history = [1, 4, 24].map(hours => {
+        const {trades, zero, missing} = row.continuity[hours];
+        return hours + 'h：有成交 ' + trades + '／確認零成交 ' + zero + '／未回報或缺資料 ' + missing;
+      });
+      detail.append(textElement('p', utc(data.hour) + ' ｜ 起始幣 ' + currency + ' ｜ 本金是瓶頸成交量的 ' +
+        percentage(data.amount / volume * 100)), legs, textElement('p', history.join(' ｜ ')),
+        textElement('p', '匯率波動為前三個小時各段匯率相對本時段的最大偏差。'));
+    });
+    return detail;
+  }
+
   function arbitrationRows() {
-    const amount = Number(value('arbAmount'));
-    const valid = Number.isInteger(amount) && amount > 0 && amount <= 1_000_000_000;
-    table('arbResults', ['交換順序', '理論收益（起始幣）', '收益率', '成交量（起始幣）', '最大匯率波動', '各段成交量', '即時報價'],
+    table('arbResults', ['交換順序與路徑詳情', '理論收益（起始幣）', '收益率', '瓶頸成交量', '成交量／本金', '最大匯率波動', '即時報價'],
       (result?.rows || []).map(row => {
         const recalculate = textElement('button', '輸入報價');
         recalculate.onclick = () => manual(row.path);
-        return [row.path.map(label).join(' → '), valid ? quantity(amount * (row.ratio - 1)) : '—',
-          percentage((row.ratio - 1) * 100), quantity(row.volume), row.stability == null ? '樣本不足' : percentage(row.stability),
-          row.legs.map((leg, i) => fmt(leg[1], 0) + ' ' + label(row.path[i]) + '／' +
-            fmt(leg[2], 0) + ' ' + label(row.path[i + 1])).join(' → '), recalculate];
+        return [routeDetail(row, result), quantity(result.amount * (row.ratio - 1)),
+          percentage((row.ratio - 1) * 100), quantity(row.volume) + ' ' + label(row.path[0]),
+          fmt(row.volume / result.amount, 2) + ' 倍', row.stability == null ? '樣本不足' : percentage(row.stability),
+          recalculate];
       }));
   }
 
@@ -78,18 +108,21 @@
         const received = integer(fields[2 * index + 1].value, 1n);
         const leftover = amount % paid;
         if (index === 0) unusedStart = leftover;
-        else if (leftover > 0n) leftovers.push(leftover.toLocaleString() + ' ' + label(path[index]));
+        leftovers.push('第 ' + (index + 1) + ' 段 ' + leftover.toLocaleString() + ' ' + label(path[index]));
         amount = amount / paid * received;
       }
       const net = amount + unusedStart - original;
       const gold = value('arbGold') === '' ? '未填寫' : integer(value('arbGold'), 0n).toLocaleString();
       $('arbManualResult').textContent = '收回 ' + amount.toLocaleString() + ' ' + label(path[0]) +
-        ' ｜ 起始幣未用 ' + unusedStart.toLocaleString() + ' ｜ 起始幣淨變動 ' + net.toLocaleString() +
-        ' ｜ 其他剩餘 ' + (leftovers.join('、') || '無') + ' ｜ 金幣成本 ' + gold;
+        ' ｜ 起始幣期末合計 ' + (amount + unusedStart).toLocaleString() +
+        ' ｜ 淨收益 ' + net.toLocaleString() + '（' + percentage(Number(net) / Number(original) * 100) + '）' +
+        ' ｜ 剩餘 ' + leftovers.join('、') + ' ｜ 金幣成本 ' + gold;
     } catch (error) {
       $('arbManualResult').textContent = error.message;
     }
   };
+
+  const preset = id => value(id) === 'custom' ? value(id + 'Custom') : value(id);
 
   async function refresh(event) {
     if (!routes.includes(route) || document.hidden || !realm) return;
@@ -100,8 +133,18 @@
     if (route === 'rates') {
       Object.assign(params, {mode: 'rates', from: value('rateFrom'), to: event?.target.id === 'rateFrom' ? '' : value('rateTo')});
     } else if (route === 'arbitrage') {
-      Object.assign(params, {from: value('arbStart'), return: value('arbReturn'), volume: value('arbVolume'), sort: value('arbSort')});
+      if (!['arbAmount', 'arbVolume', 'arbStability'].every(id => $(id).checkValidity()) ||
+          ['arbReturn', 'arbMultiple'].some(id => value(id) === 'custom' &&
+            (!value(id + 'Custom') || !$(id + 'Custom').checkValidity())) || !value('arbAmount')) {
+        $('arbStatus').textContent = '請填入有效的本金與篩選條件。';
+        return;
+      }
+      Object.assign(params, {from: value('arbStart'), return: preset('arbReturn'), volume: value('arbVolume'),
+        amount: value('arbAmount'), multiple: preset('arbMultiple'), window: value('arbWindow'),
+        stability: value('arbStability'), sort: value('arbSort'), limit: value('arbLimit')});
       result = null;
+      $('arbPending').hidden = true;
+      $('arbResults').hidden = false;
       $('arbResults').replaceChildren();
       $('arbManual').hidden = true;
     }
@@ -130,12 +173,14 @@
       }
       status.textContent = utc(data.hour) + ' ｜ ' + data.total + ' 條歷史理論路徑';
       if (route === 'overview') {
+        status.textContent += ' ｜ 本金 1、瓶頸至少 20 倍';
         if (data.best != null) status.textContent += ' ｜ 最高理論收益率 ' + percentage((data.best - 1) * 100);
       } else {
         result = data;
         status.textContent += ' ｜ 顯示前 ' + data.rows.length + ' 筆';
         options($('arbStart'), ['', ...order(data.items)], value('arbStart'), id => id ? label(id) : '混沌石與神聖石');
         arbitrationRows();
+        if (Number(value('arbAmount')) !== data.amount) markAmountPending();
         $('arbManual').hidden = true;
       }
     } catch (error) {
@@ -144,10 +189,18 @@
   }
 
   $('rateFrom').onchange = $('rateTo').onchange = refresh;
-  $('arbStart').onchange = $('arbSort').onchange = $('arbFilter').onclick = refresh;
+  $('arbStart').onchange = $('arbSort').onchange = $('arbLimit').onchange = $('arbFilter').onclick = refresh;
+  for (const id of ['arbReturn', 'arbMultiple']) {
+    $(id).onchange = () => { $(id + 'CustomLabel').hidden = value(id) !== 'custom'; };
+  }
+  function markAmountPending() {
+    const pending = result && Number(value('arbAmount')) !== result.amount;
+    $('arbPending').hidden = !pending;
+    $('arbResults').hidden = !!pending;
+  }
   $('arbAmount').oninput = () => {
     clearManualResult();
-    arbitrationRows();
+    markAmountPending();
   };
   $('arbLegs').oninput = $('arbGold').oninput = clearManualResult;
   window.showExchangePage = next => {

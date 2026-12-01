@@ -60,16 +60,23 @@ class Tests(unittest.TestCase):
 
             def exchange(realm='poe1', league='Test', stamp=now, **query):
                 with app.db() as c:
-                    return app.exchange.load(c, app.DB, realm, league, query, stamp)
+                    return app.exchange.load(c, app.DB, realm, league, {'multiple': '0', **query}, stamp)
 
             summary = exchange(mode='summary')
             self.assertEqual(summary['total'], 2)
             self.assertAlmostEqual(summary['best'], 1.2)
+            self.assertEqual(exchange(**{'from': coin, 'amount': '1', 'multiple': '20'})['total'], 0)
+            self.assertEqual(exchange(**{'from': coin, 'amount': '2', 'multiple': '5'})['total'], 1)
+            self.assertEqual(exchange(**{'from': coin, 'amount': '3', 'multiple': '5'})['total'], 0)
+            self.assertEqual(exchange(**{'from': coin, 'return': '20', 'window': '4'})['total'], 1)
+            self.assertEqual(exchange(**{'from': coin, 'window': '24'})['total'], 0)
             routes = exchange(**{'from': coin})['rows']
             self.assertEqual(len(routes), 1)
             self.assertEqual(routes[0]['path'], [coin, other, divine, coin])
             self.assertEqual(routes[0]['volume'], 10)
             self.assertEqual(routes[0]['stability'], 0)
+            self.assertEqual(routes[0]['normalized'], [100, 20, 10])
+            self.assertEqual(routes[0]['continuity'][4], {'trades': 4, 'zero': 0, 'missing': 0})
             self.assertEqual(exchange(**{'from': coin, 'return': '21'})['rows'], [])
             self.assertEqual(exchange(**{'from': coin, 'volume': '11'})['rows'], [])
             self.assertEqual(exchange(realm='poe2')['rows'], [])
@@ -98,13 +105,22 @@ class Tests(unittest.TestCase):
                 initial.extend([market(coin, name, 20, 40), market(name, divine, 10, 20)])
 
             with patch.object(app.time, 'time', return_value=hour+3600):
-                app.ingest('poe1', hour-3600, {'markets': initial})
+                app.ingest('poe1', hour-3*3600, {'markets': initial})
+                app.ingest('poe1', hour-3600, {'markets': [market(divine, coin, 0, 0)]})
                 app.ingest('poe1', hour, {'markets': initial})
             with app.db() as c:
-                result = app.exchange.load(c, app.DB, 'poe1', 'Test', {'from': coin}, hour+3600)
+                result = app.exchange.load(c, app.DB, 'poe1', 'Test', {'from': coin, 'multiple': '0'}, hour+3600)
                 self.assertEqual(result['total'], 25)
                 self.assertEqual(len(result['rows']), 20)
                 self.assertTrue(all(row['stability'] is None for row in result['rows']))
+                self.assertTrue(all(row['continuity'][4] == {'trades': 2, 'zero': 1, 'missing': 1}
+                                    for row in result['rows']))
+                extended = app.exchange.load(c, app.DB, 'poe1', 'Test',
+                                             {'from': coin, 'multiple': '0', 'limit': '50'}, hour+3600)
+                self.assertEqual(len(extended['rows']), 25)
+                strict = app.exchange.load(c, app.DB, 'poe1', 'Test',
+                                           {'from': coin, 'multiple': '0', 'window': '4'}, hour+3600)
+                self.assertEqual(strict['total'], 0)
                 c.execute('DELETE FROM public_market.cached_hours WHERE realm=? AND hour=?', ('poe1', hour))
             with app.db() as c:
                 stale = app.exchange.load(c, app.DB, 'poe1', 'Test', {}, hour+3600)

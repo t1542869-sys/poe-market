@@ -12,7 +12,7 @@
 <div data-page="overview">
   <section><h2>總覽</h2>
     <h3>自選異動</h3><div id="overviewWatch"></div><a href="#watch">查看自選清單</a>
-    <h3>套利摘要</h3><p id="overviewArbitrage"></p><a href="#arbitrage">查看套利機會</a>
+    <h3>高流動性套利摘要</h3><p id="overviewArbitrage"></p><a href="#arbitrage">查看套利機會</a>
   </section>
 </div>
 <div data-page="market" hidden>
@@ -35,12 +35,34 @@
     <div id="exchangeArbitrage">
       <label>起始通貨 <select id="arbStart"><option value="">混沌石與神聖石</option></select></label>
       <label>投入數量 <input id="arbAmount" type="number" min="1" max="1000000000" step="1" value="1"></label>
-      <label>最低收益率 (%) <input id="arbReturn" type="number" min="0" step="any" value="0"></label>
-      <label>最低成交量 <input id="arbVolume" type="number" min="0" step="any" value="0"></label>
-      <label>排序 <select id="arbSort"><option value="return">理論收益率</option><option value="volume">成交活躍度</option><option value="stability">匯率穩定性</option></select></label>
+      <label>最低理論收益率 <select id="arbReturn">
+        <option value="0">全部</option><option value="5">5%</option><option value="10">10%</option>
+        <option value="20">20%</option><option value="30">30%</option><option value="custom">自訂</option>
+      </select></label>
+      <label id="arbReturnCustomLabel" hidden>自訂最低收益率 (%) <input id="arbReturnCustom" type="number" min="0" step="any"></label>
+      <label>瓶頸成交量／本金 <select id="arbMultiple">
+        <option value="0">不限</option><option value="5">5 倍</option><option value="10">10 倍</option>
+        <option value="20" selected>20 倍</option><option value="50">50 倍</option><option value="custom">自訂</option>
+      </select></label>
+      <label id="arbMultipleCustomLabel" hidden>自訂最低倍數 <input id="arbMultipleCustom" type="number" min="0" step="any"></label>
+      <label>排序 <select id="arbSort">
+        <option value="return">理論收益率</option><option value="volume">歷史成交量</option>
+        <option value="liquidity">成交量／本金</option><option value="stability">匯率穩定性</option>
+      </select></label>
+      <details>
+        <summary>進階篩選</summary>
+        <label>最低成交量（起始幣） <input id="arbVolume" type="number" min="0" step="any" value="0"></label>
+        <label>成交持續性 <select id="arbWindow">
+          <option value="0">不限</option><option value="1">最近 1 小時均有成交</option>
+          <option value="4">最近 4 小時均有成交</option><option value="24">最近 24 小時均有成交</option>
+        </select></label>
+        <label>最大匯率波動 (%) <input id="arbStability" type="number" min="0" step="any" placeholder="不限"></label>
+        <label>顯示筆數 <select id="arbLimit"><option>20</option><option>50</option><option>100</option></select></label>
+      </details>
       <button id="arbFilter">套用篩選</button>
       <p id="arbStatus" role="status"></p>
-      <p>歷史理論值以同一完整小時的三組直接成交均價計算。成交量以各路徑起始幣表示，取三段換算後的最小量。匯率波動以之前三個整點各段的最大偏差表示。起始幣有多種時，依各幣成交量排名交錯顯示。</p>
+      <p>歷史理論值使用同一完整小時的三段直接成交均價。瓶頸是各段換算為起始幣後的最小成交量。20 倍為可調的初始篩選值。歷史成交量無法反映即時庫存或可成交深度，仍可能因價格與流動性變動而無法完成路徑。</p>
+      <p id="arbPending" role="status" hidden>本金已變更，請套用篩選更新歷史路徑。</p>
       <div class="scroll"><table id="arbResults"></table></div>
       <div id="arbManual" hidden>
         <h3>以遊戲內即時報價試算</h3>
