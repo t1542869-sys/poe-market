@@ -65,11 +65,37 @@ class IntegrationTest(unittest.TestCase):
             self.assertTrue(detail['hypotheses'])
             self.assertTrue(any(x['source_type']=='player_adoption' for x in detail['support']))
             self.assertEqual(detail['ai']['status'],'disabled')
+            outcomes = dashboard.load(db,'research','poe1','L',{'event':target,'outcomes':'1'},now=now)
+            self.assertEqual({row['status'] for row in outcomes['outcomes']}, {'not_due'})
+            model_results = self.private / 'analysis' / 'outcomes' / 'poe1'
+            model_results.mkdir(parents=True)
+            (model_results / (detail['id'] + '-3.json')).write_text(json.dumps(dict(
+                schema_version=1, forecast_id=detail['id'], status='settled',
+                percent_change=-2.5, evaluated_at=now + 3*3600)))
+            outcomes = dashboard.load(db,'research','poe1','L',{'event':target,'outcomes':'1'},now=now+3*3600)
+            self.assertEqual(outcomes['outcomes'][0]['change'], -2.5)
             self.assertEqual(dashboard.load(db,'adoption','poe1','L',{},now=now)['rows'][0]['sample'],20)
             self.assertEqual(dashboard.load(db,'radar','poe1','L',{},now=now)['guides'][0]['id'],'proof')
             self.assertEqual(dashboard.load(db,'estimates','poe1','L',{},now=now)['status'],'not_configured')
             with self.assertRaises(ValueError):
                 dashboard.load(db,'research','poe2','L',{'event':target},now=now)
+
+    def test_watch_and_health_reuse_scoped_cache(self):
+        boundary = NOW // 3600 * 3600
+        fixture(self.market, boundary, hours=10)
+        update(self.market, self.public/'market_index', boundary+120)
+        with app.db() as db:
+            params = {'watch':'["raw/item","missing"]', 'only_watch':'1'}
+            data = dashboard.load(db, 'market', 'poe1', 'L', params, now=boundary+120)
+            self.assertEqual([row['item_id'] for row in data['watch_rows']], ['raw/item'])
+            self.assertEqual(data['rows'], data['watch_rows'])
+            with self.assertRaises(ValueError):
+                dashboard.load(db, 'market', 'poe1', 'L', {'watch':'[{}]'}, now=boundary+120)
+            with patch.object(dashboard, 'fetcher', side_effect=AssertionError('health fetched upstream')):
+                health = dashboard.load(db, 'health', 'poe1', 'L', {}, now=boundary+120)['rows']
+                other = dashboard.load(db, 'health', 'poe2', 'L', {}, now=boundary+120)['rows']
+            self.assertEqual(health[0]['observed_at'], boundary-3600)
+            self.assertEqual(other[0]['status'], 'not_read')
 
     def test_public_cache_etag_reuse_offline_and_eviction(self):
         with app.db() as db:

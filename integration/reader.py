@@ -12,6 +12,7 @@ PATH = re.compile(
     r'(?:market_index/(?:poe1|poe2)/(?:index\.json|[0-9]{1,12}\.json\.gz)'
     r'|analysis/(?:manifest\.json|health\.json|signals\.json|latest/(?:poe1|poe2)/index\.json'
     r'|events/(?:poe1|poe2)/[a-f0-9]{12}/[a-f0-9]{24}\.json'
+    r'|outcomes/(?:poe1|poe2)/[a-f0-9]{24}-(?:3|6|12|24)\.json'
     r'|sources/(?:poe1|poe2)/[a-f0-9]{24}\.json))'
 )
 REPO = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+')
@@ -49,7 +50,7 @@ def report(db, repo, path, fetch=remote, now=None):
     existing=db.execute("""
         SELECT etag,verified,content FROM public_market.report_objects WHERE repo=? AND path=?
     """,(repo,path)).fetchone()
-    immutable=path.endswith('.gz') or '/events/' in path or '/sources/' in path
+    immutable=path.endswith('.gz') or any(f'/{part}/' in path for part in ('events', 'sources', 'outcomes'))
     if existing and (immutable or now-existing[1]<FRESH):
         with db:
             db.execute('UPDATE public_market.report_objects SET accessed=? WHERE repo=? AND path=?',(now,repo,path))

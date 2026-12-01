@@ -588,8 +588,34 @@ def active_session(db, realm, league):
     session['previous'] = saved_items(db, last['id']) if last else {}
     session['has_baseline'] = previous is not None
     session['last_snapshot_id'] = last['id'] if last else 0
+    session['latest'] = dict(ts=last['ts'], source=last['source'], complete=bool(last['complete'])) if last else None
     session['remaining'] = max(0, session['cadence'] - (session['elapsed'] - previous['elapsed'])) if previous else None
     return session, unsaved_interval(row, last)
+
+
+def last_setup(db, realm, league):
+    row = db.execute("""
+        SELECT strategy,scope,quote,cadence,items,tabs FROM profit_sessions
+        WHERE realm=? AND league=? ORDER BY id DESC LIMIT 1
+    """, (realm, league)).fetchone()
+    if row is None:
+        return None
+    snapshot = db.execute("""
+        SELECT p.id FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
+        WHERE s.realm=? AND s.league=? AND s.strategy=? AND s.scope=? AND s.quote=?
+          AND s.items=? AND s.tabs=?
+          AND EXISTS (SELECT 1 FROM profit_flows f WHERE f.snapshot_id=p.id
+                      AND f.kind IN ('inside_cost','outside_cost'))
+        ORDER BY p.id DESC LIMIT 1
+    """, (realm, league, row['strategy'], row['scope'], row['quote'], row['items'], row['tabs'])).fetchone()
+    costs = [dict(flow) for flow in db.execute("""
+        SELECT kind,item,units FROM profit_flows WHERE snapshot_id=?
+        AND kind IN ('inside_cost','outside_cost')
+    """, (snapshot['id'],))] if snapshot else []
+    items = json.loads(row['items'])
+    return dict(strategy=row['strategy'], scope=row['scope'], quote=row['quote'], cadence=row['cadence'] // 60,
+                items='\n'.join(f'{item} | {match}' if match else item for item, match in items.items()),
+                tabs=json.loads(row['tabs']), costs=costs)
 
 
 def view(db, realm, league, include_history=True, before=None, before_trade=None, limit=None):
@@ -650,7 +676,12 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
                                  if row['kind'] == 'sale' and row['basis'] is not None else None)
         del trade_row['request_id']
         trades.append(trade_row)
+    latest = db.execute("""
+        SELECT p.ts,p.source,p.complete FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
+        WHERE s.realm=? AND s.league=? ORDER BY p.ts DESC,p.id DESC LIMIT 1
+    """, (realm, league)).fetchone()
     return dict(session=session, pending=pending, history=history, trades=trades,
+                latest=dict(latest) if latest else None, setup=last_setup(db, realm, league),
                 next_history=[rows[-1]['ts'], rows[-1]['sort_id']] if more_history else None,
                 next_trade=trade_rows[-1]['id'] if more_trades else None)
 

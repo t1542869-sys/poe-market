@@ -4,7 +4,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -12,6 +12,7 @@ else:
     import public_cache
     import stash_oauth
     import storage_paths
+    import profit_insights
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -68,6 +69,7 @@ def init():
         c.execute("DELETE FROM config WHERE key='stash_client_id'")
         c.commit()
         profit.migrate(c, int(time.time()))
+        c.execute('CREATE INDEX IF NOT EXISTS profit_flows_snapshot ON profit_flows(snapshot_id)')
         public_cache.migrate(c, DB)
         profit.recover(c)
 
@@ -596,6 +598,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
                                        stash=STASH.status() if realm == 'poe1' else
                                        dict(configured=False, connected=False, retry_at=0)))
+            if url.path == '/profit/insights':
+                with db() as c:
+                    c.execute('BEGIN')
+                    result = profit_insights.summarize(
+                        c, realm, league, query.get('coin', ['D'])[0], int(time.time()))
+                return self.reply(result)
             if url.path == '/profit/snapshot':
                 with db() as c:
                     result = profit.detail(c, realm, league, profit.integer(query.get('sid', [''])[0], 1),

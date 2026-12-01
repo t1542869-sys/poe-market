@@ -2,11 +2,12 @@
 from contextlib import closing
 import json
 import os
+import re
 import time
 
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
-from integration.reader import LICENSED_REPO, local_fixture, remote, report
+from integration.reader import LICENSED_REPO, decoder, local_fixture, remote, report
 from local.safe_http import read_limited
 from local.storage_paths import prepare_directory, private_root
 from market_tools.ninja_series import open_series, view
@@ -29,13 +30,38 @@ def fetcher():
     return local_fixture(root) if root else remote
 
 
+def cached_health(db, repo, realm, state, now):
+    results = []
+    for label, path in [('交易所索引', f'market_index/{realm}/index.json'),
+                        ('公開供需研究', f'analysis/latest/{realm}/index.json')]:
+        row = db.execute("""
+            SELECT content,verified FROM public_market.report_objects WHERE repo=? AND path=?
+        """, (repo, path)).fetchone()
+        if row is None:
+            results.append(dict(name=label, status='not_read'))
+            continue
+        report = decoder(row[0], path)
+        hour = (report.get('latest') or {}).get('hour', (report.get('health') or {}).get('latest_hour'))
+        status = report.get('status') or report.get('health', {}).get('status')
+        if type(hour) is int and now - hour >= 5 * 3600:
+            status = 'stale'
+        results.append(dict(name=label, status=status, observed_at=hour, checked_at=row[1]))
+    for name, label in [('economy', '獨立估價'), ('radar', 'Build Radar'), ('adoption', '合法樣本')]:
+        worker = state.get(name, {})
+        results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
+                            checked_at=worker.get('checked_at')))
+    return results
+
+
 def load(db, name, realm, league, query, repo=None, now=None):
     now=int(time.time()) if now is None else now
     repo=repo or LICENSED_REPO
     root=private_root()
-    state=runtime_state(root)
     def public(path):
         return report(db,repo,path,fetcher(),now)
+
+    if name=='health':
+        return dict(rows=cached_health(db,repo,realm,runtime_state(root),now))
 
     if name=='market':
         requested=query.get('hour')
@@ -61,13 +87,22 @@ def load(db, name, realm, league, query, repo=None, now=None):
         coin=query.get('coin','C')
         if coin not in ITEM_QUOTES:
             raise ValueError('未知計價幣')
+        watch = json.loads(query.get('watch', '[]'))
+        if (not isinstance(watch, list) or len(watch) > 30
+                or any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in watch)):
+            raise ValueError('自選資料格式不符')
+        watched = set(watch)
+        changes = [row for row in book['metrics'] if row['quote'] == coin and row['item_id'] in watched]
         rows=[r for r in book['metrics'] if r['quote']==coin and query.get('search','').casefold() in r['item_id'].casefold()]
+        if query.get('only_watch') == '1':
+            rows = [row for row in rows if row['item_id'] in watched]
         rows.sort(key=lambda row:(row['quote_units'] is not None,row['quote_units'] or 0,row['units'] or 0),
                   reverse=True)
         return dict(status='stale' if status=='stale' or archive_state=='stale' else archive_state,
                     observed_at=archive['hour'],verified_at=verified,source=archive['source'],scenario=archive['scenario'],
                     categories=book['categories'],coverage=len(book['items']),items=book['items'],
-                    rows=rows[offset:offset+50],total=len(rows),leagues=sorted(archive['leagues']))
+                    rows=rows[offset:offset+50],total=len(rows),leagues=sorted(archive['leagues']),
+                    watch_rows=changes)
     if name=='history':
         item=query.get('item','')
         quote=ITEM_QUOTES.get(query.get('coin','C'))
@@ -78,6 +113,7 @@ def load(db, name, realm, league, query, repo=None, now=None):
             WHERE realm=? AND league=? AND item=? AND quote=? ORDER BY hour DESC LIMIT 168
         """,(realm,league,item,quote))]
         return dict(status='ok' if points else 'not_cached',source_type='exchange_trade',rows=list(reversed(points)))
+    state=runtime_state(root)
     if name=='estimates':
         path=root/'economy.sqlite3'
         if not path.is_file():
@@ -120,6 +156,22 @@ def load(db, name, realm, league, query, repo=None, now=None):
             event,status,verified=public(target)
             if event and (event['realm']!=realm or event['league']!=league):
                 raise ValueError('事件聯盟不符')
+            if event and query.get('outcomes') == '1':
+                ident = event['id']
+                if not re.fullmatch('[a-f0-9]{24}', ident):
+                    raise ValueError('事件識別碼格式無效')
+                outcomes = []
+                for horizon in (3, 6, 12, 24):
+                    if now < event['as_of'] + horizon * 3600:
+                        outcomes.append(dict(horizon=horizon, status='not_due'))
+                        continue
+                    result, outcome_status, _ = public(f'analysis/outcomes/{realm}/{ident}-{horizon}.json')
+                    if result and result.get('forecast_id') != ident:
+                        raise ValueError('回測結果與研究事件不符')
+                    outcomes.append(dict(horizon=horizon, status=result['status'] if result else outcome_status,
+                                         change=result.get('percent_change') if result else None,
+                                         evaluated_at=result.get('evaluated_at') if result else None))
+                return dict(outcomes=outcomes)
             return dict(status=status,event=event,verified_at=verified)
         index,status,verified=public(f'analysis/latest/{realm}/index.json')
         health,_,_=public('analysis/health.json')
@@ -129,7 +181,7 @@ def load(db, name, realm, league, query, repo=None, now=None):
 
 
 def report_private(root, path, realm, now):
-    from integration.reader import PATH, MAX_RAW, decoder
+    from integration.reader import PATH, MAX_RAW
     if not PATH.fullmatch(path) or not path.startswith('analysis/'):
         raise ValueError('報告位置不在允許範圍')
     actual=(root/path.removeprefix('analysis/')).resolve()

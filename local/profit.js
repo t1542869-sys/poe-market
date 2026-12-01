@@ -66,6 +66,8 @@
   }
 
   let loadedReports = '';
+  let insightsVersion = 0;
+  let insightsKey = '';
   const visible = () => $('profit').open && !document.hidden;
   let clockFetched = 0;
   async function refresh(full = true) {
@@ -109,16 +111,19 @@
       options($('pItemPicker'), marketItems, $('pItemPicker').value, itemName);
     }
     if (state.realm === realm && state.league === league) return;
-    Object.assign(state, {realm, league, data: null, csv: null, snapshotKey: null, tradeKey: null, review: null});
+    state.version++;
+    Object.assign(state, {realm, league, data: null, csv: null, snapshotKey: null, tradeKey: null, review: null,
+      setupApplied: false});
     $('pContext').textContent = (realm === 'poe2' ? 'PoE2' : 'PoE1') + ' ／ ' + (league || '請先輸入聯盟並切換');
     $('pTabs').replaceChildren();
     show('pDetail', false);
     show('pActive', false);
     show('pNew', false);
     show('pOAuth', realm === 'poe1');
-    for (const id of ['pCoverage', 'pCurve', 'pDaily', 'pStrategies', 'pHistory', 'pTrades', 'pRealized']) {
+    for (const id of ['pCoverage', 'pCurve', 'pDaily', 'pHistory', 'pTrades', 'pRealized', 'pLatest']) {
       $(id).replaceChildren();
     }
+    invalidateInsights();
     loadedReports = '';
     message('');
     refresh();
@@ -126,6 +131,7 @@
 
   function resetSnapshotDraft() {
     state.csv = null;
+    state.csvReading = null;
     state.snapshotKey = null;
     $('pFile').value = '';
     $('pCsvSelected').textContent = 'CSV 欄位為 item,quantity，可加 price';
@@ -151,6 +157,22 @@
     show('pStashChoices', state.realm === 'poe1' && oauth.connected);
     show('pNew', !session);
     show('pActive', !!session);
+    const latest = session?.latest || data.latest;
+    const activeState = session ? session.state === 'paused' ? '已暫停' : '統計中' : '尚無進行中的場次';
+    $('pLatest').textContent = [
+      activeState,
+      latest ? '最近快照 ' + timeAt(latest.ts) + ' ／ ' + sources[latest.source] +
+        ' ／ ' + (latest.complete ? '數量完整' : '數量有缺漏') : '尚未儲存快照',
+    ].join(' ｜ ');
+    if (!state.setupApplied) {
+      state.setupApplied = true;
+      const setup = data.setup;
+      $('pStrategy').value = setup?.strategy ?? '';
+      $('pScope').value = setup?.scope ?? '';
+      $('pItems').value = setup?.items ?? 'C\nD';
+      $('pCoin').value = setup?.quote ?? 'C';
+      $('pCadence').value = setup?.cadence ?? 30;
+    }
     if (sessionKey !== state.sessionKey) {
       state.sessionKey = sessionKey;
       resetSnapshotDraft();
@@ -180,6 +202,7 @@
     show('pResume', !running);
     show('pCapture', running);
     show('pEntryReview', session.has_baseline);
+    show('pReuseCosts', !!data.setup?.costs.length);
     show('pReuse', !!session.last_snapshot_id);
     $('pBoundaryHint').textContent = running
       ? '休息前可儲存快照並暫停，留下本段收益；直接暫停會把未保存的時間列為未統計。更換監控範圍請另開場次。'
@@ -209,7 +232,7 @@
     if (!session) return;
     const ending = !$('pFinishPanel').hidden;
     show('pSavePause', !ending && session.has_baseline);
-    show('pSaveEnd', ending && session.has_baseline && session.state === 'running');
+    show('pSaveEnd', session.has_baseline && session.state === 'running');
     if (!ending) return;
     const minutes = fmt((state.data.pending?.seconds || 0) / 60);
     const tail = '目前未快照的有效時間為 ' + minutes + ' 分鐘。略過時會保留為未統計。';
@@ -239,7 +262,7 @@
   function renderReports() {
     if (!state.data) return;
     const coin = $('pReportCoin').value;
-    const {history, daily, strategies, totals, points} = profitReport.build(
+    const {history, daily, totals, points} = profitReport.build(
       state.data.history, state.data.pending, coin, zone(),
     );
     const coverage = row => row.seconds ? fmt(row.known / row.seconds * 100, 2) + '%' : '—';
@@ -266,10 +289,6 @@
       partial ? '未知時段保留於歷史，收益只涵蓋已核對部分' : '',
     ].filter(Boolean).join(' ｜ ');
     table('pDaily', ['日期', ...heads], daily.map(row => [...row.label, ...summarize(row)]));
-    table('pStrategies', ['策略', '監控範圍', ...heads], strategies.map(row => {
-      const [strategy, scope, items] = row.label;
-      return [strategy, scope + '（' + items + ' 種道具）', ...summarize(row)];
-    }));
     chart('pCurve', (partial ? '部分累計刷圖淨收益' : '累計刷圖淨收益') + '（' + coin + '）',
       points, Infinity, timeAt);
     table('pHistory', ['區間止點', '策略與來源', '分類', '有效分鐘／場數', '淨收益', '每小時', '每場',
@@ -298,6 +317,77 @@
     $('pRealized').textContent = realized.length ?
       '已實現收益合計 ' + drawValue(realized.reduce((sum, row) => sum + row.realized, 0), coin) :
       '尚無成本已知的出售紀錄';
+  }
+
+  function invalidateInsights() {
+    insightsVersion++;
+    insightsKey = '';
+    $('pStrategies').replaceChildren();
+    $('pSources').replaceChildren();
+    $('pInsightsStatus').textContent = $('pInsights').open ? '按「重新計算」更新統計。' : '';
+  }
+
+  async function loadInsights(force = false) {
+    if (!visible() || !$('pInsights').open || !state.league) return;
+    const coin = $('pReportCoin').value;
+    const params = question({coin}).toString();
+    if (!force && params === insightsKey) return;
+    insightsKey = params;
+    const version = ++insightsVersion;
+    $('pInsightsStatus').textContent = '正在由本機紀錄估算';
+    try {
+      const result = await fetchJson('/profit/insights?' + params);
+      if (version !== insightsVersion || !$('pInsights').open) return;
+      const {strategies} = result;
+      $('pInsightsStatus').textContent = strategies.length ? '估算時間 ' + timeAt(result.as_of) :
+        '這個遊戲、聯盟與計價幣尚無場次';
+      const minutes = seconds => fmt(seconds / 60, 1);
+      table('pStrategies', ['策略／範圍', '場次／已核對地圖', '有效分鐘（已核對）', '投入成本', '歷史淨收益',
+        '歷史每小時', '現價每小時', '重估覆蓋', '場次中位數／波動'], strategies.map(row => [
+        row.strategy + ' ／ ' + row.scope + '（' + row.item_count + ' 種）',
+        row.sessions + ' ／ ' + row.maps,
+        minutes(row.seconds) + '（' + minutes(row.known_seconds) + '）',
+        drawValue(row.cost, coin), drawValue(row.net, coin), drawValue(row.historical_rate, coin),
+        row.current_rate == null ? '未知' : drawValue(row.current_rate, coin),
+        minutes(row.comparable_seconds) + ' 分鐘' +
+          (row.comparable_seconds < row.known_seconds && row.comparable_seconds ?
+            '（同時段歷史 ' + drawValue(row.matched_rate, coin) + '/h）' : ''),
+        drawValue(row.median_rate, coin) + ' ／ ' + drawValue(row.volatility, coin) +
+          '（' + row.rated_sessions + ' 場' + (row.rated_sessions < 3 ? '，樣本少' : '') + '）',
+      ]));
+      $('pSources').replaceChildren(...strategies.map(row => {
+        const panel = document.createElement('details');
+        panel.append(textElement('summary', row.strategy + ' ／ ' + row.scope + ' 的產出及耗材'));
+        if (row.products.some(item => item.extreme)) {
+          panel.append(textElement('p', '極高價按區間可歸因產出估計。至少三個品項，單項達該區間中位數五倍。'));
+        }
+        for (const [heading, items, products] of [
+          ['主要收益來源（依歷史可歸因產出）', row.products, true], ['已登記耗材', row.expenses, false],
+        ]) {
+          panel.append(textElement('h4', heading));
+          if (!items.length) {
+            panel.append(textElement('p', '無可計算的紀錄'));
+            continue;
+          }
+          const itemTable = document.createElement('table');
+          table(itemTable, ['道具', '數量', '歷史／當前單價', '價差', '當前來源時間', ...(products ? ['占比', '高價標記'] : [])],
+            items.map(item => [itemName(item.item), fmt(item.units),
+              drawValue(item.historical_price, coin) + (item.historical_manual ? '（含人工估價）' : '') +
+                ' ／ ' + drawValue(item.price, coin),
+              item.change == null ? '未知' : fmt(item.change) + '%',
+              item.price_hour == null ? (item.price_source === 'quote' ? '計價幣' : '未知') : timeAt(item.price_hour),
+              ...(products ? [item.share == null ? '未知' : fmt(item.share * 100) + '%',
+                item.extreme ? item.extreme + ' 段極高價產出' : '—'] : [])]));
+          panel.append(itemTable);
+        }
+        return panel;
+      }));
+    } catch (error) {
+      if (version === insightsVersion) {
+        insightsKey = '';
+        $('pInsightsStatus').textContent = error.message;
+      }
+    }
   }
 
   function detailButton(row) {
@@ -352,6 +442,7 @@
 
   async function resync(action, fields, confirmation) {
     await send(action, fields);
+    invalidateInsights();
     message(confirmation);
     await refresh();
   }
@@ -387,7 +478,8 @@
     }
     $('pTabs').replaceChildren(...tabs.map(tab => {
       const label = document.createElement('label');
-      label.append(Object.assign(document.createElement('input'), {type: 'checkbox', value: tab.id}),
+      label.append(Object.assign(document.createElement('input'), {type: 'checkbox', value: tab.id,
+        checked: !!state.data?.setup?.tabs.includes(tab.id)}),
         document.createTextNode(tab.name));
       return label;
     }));
@@ -432,7 +524,15 @@
   bind('pReadCsv', async () => {
     const file = $('pFile').files[0];
     if (!file || file.size > 250_000) throw Error('請選擇 250 KB 以內的 CSV 檔');
-    state.csv = await file.text();
+    const session = state.sessionKey;
+    state.csvReading = file;
+    try {
+      const contents = await file.text();
+      if (state.sessionKey !== session || $('pFile').files[0] !== file) return;
+      state.csv = contents;
+    } finally {
+      if (state.csvReading === file) state.csvReading = null;
+    }
     state.snapshotKey = null;
     $('pCsvSelected').textContent = '本次將匯入 ' + file.name + ' 的數量與人工價格';
     show('pQuantities', false);
@@ -444,9 +544,15 @@
     show('pQuantities', true);
   };
   $('pAddFlow').onclick = () => addFlow('pFlows');
+  bind('pReuseCosts', () => {
+    if ($('pFlows').children.length) throw Error('已有移轉或耗材列，請先核對現有內容');
+    for (const flow of state.data.setup.costs) addFlow('pFlows', flow);
+    message('已帶入耗材，請核對本段實際用量');
+  });
   $('pReviewAdd').onclick = () => addFlow('pReviewFlows');
   async function saveSnapshot(finish) {
     if (state.savingSnapshot) return;
+    if (state.csvReading) throw Error('請等 CSV 載入完成');
     state.savingSnapshot = true;
     try {
       const session = state.data.session;
@@ -464,6 +570,7 @@
         reviewed: $('pReviewed').checked, maps: $('pMaps').value, flows: flowValues('pFlows'),
       });
       await send('snapshot', fields);
+      invalidateInsights();
       resetSnapshotDraft();
       show('pQuantities', true);
       message(finish === 'end' ? '最後快照已保存，場次已結束' :
@@ -509,6 +616,11 @@
   }
   bind('pOlder', () => older('history'));
   bind('pOlderTrades', () => older('trades'));
+  bind('pRefreshInsights', () => loadInsights(true));
+  $('pInsights').addEventListener('toggle', () => {
+    if ($('pInsights').open) loadInsights();
+    else invalidateInsights();
+  });
   $('profit').addEventListener('toggle', () => { if (visible()) refresh(); });
   document.addEventListener('visibilitychange', () => { if (visible()) refresh(); });
 
@@ -567,6 +679,8 @@
   $('pReportCoin').onchange = () => {
     show('pDetail', false);
     renderReports();
+    invalidateInsights();
+    loadInsights();
   };
   if (d.realm) window.loadProfit(d.realm, d.league);
   setInterval(() => {
