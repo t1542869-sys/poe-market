@@ -302,7 +302,8 @@ def try_automatic():
         counts = STASH.counts(realm, league, json.loads(session['tabs']), json.loads(session['items']))
         values = {item: {'quantity': qty} for item, qty in counts.items()}
         with db() as c:
-            profit.snapshot(c, realm, league, sid, f'auto-{previous}', {'values': values},
+            key = f'auto-{session["phase"]}-{previous}'
+            profit.snapshot(c, realm, league, sid, key, {'values': values},
                             int(time.time()), 'auto', due_from=previous, revision=session['revision'])
     except (ValueError, KeyError, TypeError) as error:
         retry_at = max(int(time.time()) + 60, STASH.blocked_until())
@@ -342,7 +343,7 @@ def profit_action(action, realm, league, a):
             return {}
         sid = profit.integer(a['session_id'], 1)
         if action in ('pause', 'resume', 'end'):
-            profit.transition(c, realm, league, sid, action, now)
+            profit.transition(c, realm, league, sid, action, now, discard=a.get('discard', False))
         elif action == 'snapshot':
             key = profit.text(a['key'], 100)
             if key.startswith('auto-'):
@@ -399,8 +400,8 @@ class Handler(BaseHTTPRequestHandler):
         if (origin and origin != 'http://' + self.headers['Host']
                 or self.headers.get('Sec-Fetch-Site') == 'cross-site'):
             return self.reply({'error': '本機來源無效'}, 403)
-        if url.path in ('/', '/profit.js'):
-            file = 'index.html' if url.path == '/' else 'profit.js'
+        if url.path in ('/', '/profit.js', '/profit_report.js'):
+            file = 'index.html' if url.path == '/' else url.path[1:]
             kind = 'text/html' if url.path == '/' else 'text/javascript'
             return self.send_local(200, kind + '; charset=utf-8', (ROOT/file).read_bytes())
         realm = query.get('realm', ['poe1'])[0]
@@ -413,6 +414,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path == '/profit':
                 with db() as c:
+                    c.execute('BEGIN')
                     result = profit.view(c, realm, league, query.get('history') != ['0'])
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
                                        stash=STASH.status(), oauth_client=config('stash_client_id')))

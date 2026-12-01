@@ -153,7 +153,7 @@ class ProfitTests(unittest.TestCase):
         self.assertEqual((session['state'], session['elapsed']), ('paused', 50))
         profit.transition(self.db, 'poe1', 'League', sid, 'resume', self.now)
         self.tick(10)
-        profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now)
+        profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now, discard=True)
         self.assertEqual(profit.session_row(self.db, sid, 'poe1', 'League')['elapsed'], 60)
 
     def test_sleep_gap_pauses_checkpoint(self):
@@ -178,7 +178,7 @@ class ProfitTests(unittest.TestCase):
             self.assertIsNone(profit.automatic_candidate(self.db, self.now))
             self.tick(1)
             self.assertEqual(profit.automatic_candidate(self.db, self.now)[1], baseline)
-            profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now)
+            profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now, discard=True)
 
     def test_duplicate_requests_and_concurrent_manual_saves(self):
         sid = self.start()
@@ -218,7 +218,7 @@ class ProfitTests(unittest.TestCase):
             self.snap(sid1, 'bad', {'loot': 15}, league='Other')
         with self.assertRaisesRegex(ValueError, '範圍'):
             self.snap(sid2, 'outside', {'other': 1}, realm='poe2')
-        profit.transition(self.db, 'poe2', 'League', sid2, 'end', self.now)
+        profit.transition(self.db, 'poe2', 'League', sid2, 'end', self.now, discard=True)
         profit.transition(self.db, 'poe1', 'League', sid1, 'end', self.now)
         sid3 = self.start(scope='另一個倉庫', items='loot\nnew')
         new = self.snap(sid3, 'start', {'loot': 12, 'new': 1}, {'loot': 120})
@@ -236,6 +236,121 @@ class ProfitTests(unittest.TestCase):
         ]))
         after = self.summary(sid, finish)
         self.assertEqual([after[k] for k in ('quantity', 'change', 'asset', 'external', 'net')], [200, 240, 440, 200, 0])
+
+    def test_finish_saves_last_ten_minutes_atomically(self):
+        sid = self.start()
+        self.snap(sid, 'baseline', {'loot': 10}, {'loot': 100})
+        self.tick(1800)
+        self.snap(sid, 'first', {'loot': 12}, {'loot': 120}, reviewed=True)
+        self.tick(600)
+        with self.assertRaisesRegex(ValueError, '未快照'):
+            profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now)
+        with self.assertRaisesRegex(ValueError, '至少'):
+            self.snap(sid, 'last', {}, finish='end')
+        self.assertEqual(profit.session_row(self.db, sid, 'poe1', 'League')['state'], 'running')
+        last = self.snap(sid, 'last', {'loot': 13}, {'loot': 120}, reviewed=True, finish='end')
+        self.assertEqual(self.snap(sid, 'last', {'loot': 13}, finish='end'), last)
+        view = profit.view(self.db, 'poe1', 'League')
+        self.assertIsNone(view['session'])
+        self.assertIsNone(view['pending'])
+        self.assertEqual([(r['seconds'], r['valuation']['net']) for r in view['history']],
+                         [(600, 120), (1800, 200), (0, None)])
+
+    def test_explicit_discard_preserves_unknown_tail_and_no_baseline(self):
+        sid = self.start()
+        self.tick(300)
+        with self.assertRaisesRegex(ValueError, '尚無期初快照'):
+            profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now)
+        with self.assertRaisesRegex(ValueError, '尚無本段'):
+            self.snap(sid, 'first', {'loot': 1}, finish='end')
+        profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now, discard=True)
+        sid = self.start()
+        self.snap(sid, 'baseline', {'loot': 10}, {'loot': 100})
+        self.tick(600)
+        live = profit.view(self.db, 'poe1', 'League', include_history=False)['pending']
+        self.assertEqual((live['seconds'], live['valuation']), (600, {'state': 'unsnapped', 'net': None}))
+        profit.transition(self.db, 'poe1', 'League', sid, 'pause', self.now)
+        pause_at = self.now
+        self.now += 3600
+        profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now, discard=True)
+        rows = profit.view(self.db, 'poe1', 'League')['history']
+        tails = {r['valuation']['state']: r for r in rows if r['id'] is None}
+        self.assertEqual(tails['unbaselined']['seconds'], 300)
+        self.assertEqual(tails['discarded']['seconds'], 600)
+        self.assertEqual(tails['discarded']['ts'], pause_at)
+        self.assertTrue(all(r['valuation']['net'] is None for r in tails.values()))
+
+    def test_pause_boundary_excludes_rest_inventory_increase_and_decrease(self):
+        sid = self.start(items='loot\nother')
+        prices = {'loot': 100, 'other': 50}
+        self.snap(sid, 'start', {'loot': 10, 'other': 10}, prices)
+        self.tick(900)
+        self.snap(sid, 'pre-break', {'loot': 12, 'other': 10}, prices, reviewed=True, finish='pause')
+        self.now += 3600
+        rest_inventory = {'loot': 18, 'other': 4}
+        with self.assertRaisesRegex(ValueError, '繼續計時'):
+            self.snap(sid, 'paused', rest_inventory, prices, reviewed=True)
+        profit.transition(self.db, 'poe1', 'League', sid, 'resume', self.now)
+        self.assertFalse(profit.view(self.db, 'poe1', 'League')['session']['has_baseline'])
+        resumed = self.snap(sid, 'resume', rest_inventory, prices, reviewed=True)
+        self.assertEqual(self.summary(sid, resumed)['state'], 'baseline')
+        with self.assertRaisesRegex(ValueError, '沒有區間'):
+            profit.review(self.db, 'poe1', 'League', sid, resumed, {'reviewed': True})
+        self.tick(600)
+        finish = self.snap(sid, 'finish', {'loot': 20, 'other': 4}, prices, reviewed=True, finish='end')
+        self.assertEqual(self.summary(sid, finish)['net'], 200)
+        history = profit.view(self.db, 'poe1', 'League')['history']
+        self.assertEqual([(r['seconds'], r['valuation']['net']) for r in history],
+                         [(600, 200), (0, None), (900, 200), (0, None)])
+
+    def test_direct_pause_preserves_uncaptured_time_at_next_baseline(self):
+        sid = self.start()
+        self.snap(sid, 'baseline', {'loot': 10}, {'loot': 100})
+        self.tick(480)
+        profit.transition(self.db, 'poe1', 'League', sid, 'pause', self.now)
+        self.now += 2700
+        profit.transition(self.db, 'poe1', 'League', sid, 'resume', self.now)
+        with self.assertRaisesRegex(ValueError, '上一筆快照'):
+            self.snap(sid, 'stale', {'loot': 5}, expected_phase=0)
+        self.snap(sid, 'new baseline', {'loot': 5}, {'loot': 100})
+        self.tick(120)
+        self.snap(sid, 'finish', {'loot': 7}, {'loot': 100}, reviewed=True, finish='end')
+        rows = profit.view(self.db, 'poe1', 'League')['history']
+        self.assertEqual([(r['seconds'], r['valuation']['net']) for r in rows],
+                         [(120, 200), (480, None), (0, None)])
+
+    def test_version_one_snapshot_and_flow_survive_boundary_migration(self):
+        other = app.DB.with_name('version-one.sqlite')
+        with sqlite3.connect(other) as c:
+            c.row_factory = sqlite3.Row
+            c.execute('CREATE TABLE market(realm TEXT,league TEXT,hour INT,item TEXT,quote TEXT,'
+                      'units REAL,quote_units REAL,price REAL,PRIMARY KEY(realm,league,hour,item,quote))')
+            profit.migrate_initial(c, self.now)
+            with c:
+                c.execute("""
+                    INSERT INTO profit_sessions(id,realm,league,quote,strategy,scope,items,tabs,cadence,
+                                                created_at,state,elapsed,clock_at)
+                    VALUES(1,'poe1','League','C','test','scope','{"loot": ""}','[]',900,?,'running',60,?)
+                """, (self.now - 60, self.now))
+                baseline, _ = profit.interval(c, {}, None, {}, self.now, [], False)
+                c.execute("INSERT INTO profit_snapshots VALUES(1,1,?,60,'manual','original',1,0,0,?)",
+                          (self.now, json.dumps(baseline)))
+                item_price = json.dumps({'value': 100, 'source': 'manual', 'legs': [], 'at': self.now})
+                c.execute("INSERT INTO profit_items VALUES(1,'loot',5,?)", (item_price,))
+                c.execute("INSERT INTO profit_flows VALUES(1,'in','loot',1,'old',?)", (item_price,))
+        with patch.object(app, 'DB', other):
+            app.init()
+            with app.db() as c:
+                self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+                previous = profit.detail(c, 'poe1', 'League', 1, 1)
+                self.assertEqual(previous['items']['loot']['units'], 5)
+                self.assertEqual(previous['flows'][0]['note'], 'old')
+                self.assertFalse(profit.view(c, 'poe1', 'League')['session']['has_baseline'])
+                profit.transition(c, 'poe1', 'League', 1, 'resume', self.now + 100)
+                snapshot = profit.snapshot(c, 'poe1', 'League', 1, 'new-baseline',
+                                           {'values': {'loot': {'quantity': 8}}}, self.now + 100)
+                self.assertTrue(profit.detail(c, 'poe1', 'League', 1, snapshot)['baseline'])
+                self.assertEqual(profit.preceding(c, 1)['elapsed'], 60)
 
     def test_pure_price_gain_does_not_create_farming_profit(self):
         sid = self.start()

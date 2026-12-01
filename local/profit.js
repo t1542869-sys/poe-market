@@ -3,15 +3,16 @@
 (() => {
   const state = {
     realm: '', league: '', data: null, sessionKey: '', csv: null,
-    snapshotKey: null, tradeKey: null, review: null, version: 0,
+    snapshotKey: null, savingSnapshot: false, tradeKey: null, review: null, version: 0,
   };
   const coins = {
     'Metadata/Items/Currency/CurrencyRerollRare': 'Chaos Orb',
     'Metadata/Items/Currency/CurrencyModValues': 'Divine Orb',
   };
-  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）'};
+  const sources = {manual: '手動', csv: 'CSV', auto: '自動（GGG 倉庫）', unsaved: '未快照'};
   const classifications = {
-    baseline: '期初基準', incomplete: '資料不完整', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
+    baseline: '期初基準', incomplete: '數量或估價缺失', unclassified: '未分類資產變動', farming: '已核對刷圖收益',
+    unsnapped: '待快照・未統計', discarded: '已結束・尾段未統計', unbaselined: '已結束・無期初快照',
   };
   const flowKinds = {in: '範圍外轉入', out: '轉往範圍外', inside_cost: '範圍內消耗',
     outside_cost: '範圍外支付成本', internal: '範圍內移轉'};
@@ -32,22 +33,6 @@
       return date.toLocaleString('zh-TW', {timeZone: zone()});
     } catch {
       return date.toLocaleString('zh-TW', {timeZone: 'Asia/Taipei'});
-    }
-  }
-
-  function dayAt(ts) {
-    const date = new Date(ts * 1000);
-    const localDay = timeZone => {
-      const parts = new Intl.DateTimeFormat('sv-SE', {
-        timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-      }).formatToParts(date);
-      const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
-      return [fields.year, fields.month, fields.day].join('-');
-    };
-    try {
-      return localDay(zone());
-    } catch {
-      return localDay('Asia/Taipei');
     }
   }
 
@@ -95,8 +80,7 @@
       if (full) lastReportsAt = Date.now();
       state.data = {...state.data, ...data};
       renderSession();
-      if (!full) return;
-      const reportVersion = JSON.stringify([data.timezone, data.history, data.trades]);
+      const reportVersion = JSON.stringify([data.timezone, state.data.history, state.data.trades, data.pending]);
       if (reportVersion !== loadedReports) {
         loadedReports = reportVersion;
         renderReports();
@@ -120,7 +104,9 @@
     show('pActive', false);
     show('pNew', false);
     show('pOAuth', realm === 'poe1');
-    for (const id of ['pCurve', 'pDaily', 'pStrategies', 'pHistory', 'pTrades', 'pRealized']) $(id).replaceChildren();
+    for (const id of ['pCoverage', 'pCurve', 'pDaily', 'pStrategies', 'pHistory', 'pTrades', 'pRealized']) {
+      $(id).replaceChildren();
+    }
     loadedReports = '';
     message('');
     refresh();
@@ -141,7 +127,7 @@
   function renderSession() {
     const data = state.data;
     const session = data.session;
-    const sessionKey = JSON.stringify([state.realm, state.league, session?.id]);
+    const sessionKey = JSON.stringify([state.realm, state.league, session?.id, session?.phase]);
     const oauth = data.stash;
     if (document.activeElement !== $('pZone')) $('pZone').value = data.timezone;
     if (document.activeElement !== $('pClient') && !$('pClient').value) $('pClient').value = data.oauth_client || '';
@@ -154,6 +140,7 @@
     if (sessionKey !== state.sessionKey) {
       state.sessionKey = sessionKey;
       resetSnapshotDraft();
+      show('pFinishPanel', false);
       if (session) {
         $('pReportCoin').value = session.quote;
         loadedReports = '';
@@ -170,9 +157,15 @@
     $('pSession').textContent = [session.strategy, session.scope, session.quote, auto ? '倉庫自動快照' : '手動／CSV'].join(' ｜ ');
     show('pPause', running);
     show('pResume', !running);
+    show('pCapture', running);
     show('pEntryReview', session.has_baseline);
-    show('pReuse', session.has_baseline);
-    $('pSnapshotHeading').textContent = session.has_baseline ? '儲存區間快照' : '建立期初快照';
+    show('pReuse', !!session.last_snapshot_id);
+    $('pBoundaryHint').textContent = running
+      ? '休息前可儲存快照並暫停，留下本段收益；直接暫停會把未保存的時間列為未統計。更換監控範圍請另開場次。'
+      : '繼續後請先拍新基準，再開始刷圖。休息時的庫存增減會留在新基準；買賣可另登記為真實交易。';
+    $('pSnapshotHeading').textContent = session.has_baseline ? '儲存區間快照' :
+      session.phase ? '建立恢復後的新基準' : '建立期初快照';
+    renderFinishOptions();
     const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     const wait = !running ? '已暫停' : !session.has_baseline ? '尚待建立期初快照' :
       session.remaining ? '距下次快照 ' + clock(session.remaining) :
@@ -187,6 +180,20 @@
         try { new Notification('PoE Analytics：請儲存收益快照'); } catch { /* The page still shows the reminder. */ }
       }
     }
+  }
+
+  function renderFinishOptions() {
+    const session = state.data?.session;
+    if (!session) return;
+    const ending = !$('pFinishPanel').hidden;
+    show('pSavePause', !ending && session.has_baseline);
+    show('pSaveEnd', ending && session.has_baseline && session.state === 'running');
+    if (!ending) return;
+    const minutes = fmt((state.data.pending?.seconds || 0) / 60);
+    const tail = '目前未快照的有效時間為 ' + minutes + ' 分鐘。略過時會保留為未統計。';
+    $('pFinishHint').textContent = session.has_baseline
+      ? '請填期末數量，再按「儲存最後快照並結束」。' + tail
+      : (session.last_snapshot_id ? '本段尚無恢復後的新基準。' : '場次尚無期初快照，無法計算收益。') + tail;
   }
 
   function addFlow(container, flow = {}) {
@@ -216,46 +223,49 @@
   function renderReports() {
     if (!state.data) return;
     const coin = $('pReportCoin').value;
-    const history = state.data.history.filter(record => record.quote === coin);
-    const daily = new Map();
-    const strategies = new Map();
-    const complete = history.filter(record => record.valuation.net != null && record.seconds > 0);
-    function accumulate(groups, grouping, record, label) {
-      const summary = groups.get(grouping) || {label, seconds: 0, maps: 0, amount: 0, intervals: 0};
-      summary.seconds += record.seconds;
-      summary.maps += record.maps;
-      summary.amount += record.valuation.net;
-      summary.intervals++;
-      groups.set(grouping, summary);
-    }
-    for (const record of complete) {
-      const day = dayAt(record.ts);
-      accumulate(daily, day, record, [day]);
-      const scopeKey = JSON.stringify([record.scope_key, record.strategy]);
-      const items = JSON.parse(record.scope_key)[1];
-      accumulate(strategies, scopeKey, record, [record.strategy, `${record.scope}（${items.length} 種道具）`]);
-    }
-    const summarize = row => [drawValue(row.amount, coin), drawValue(row.amount * 3600 / row.seconds, coin),
-      drawValue(row.maps ? row.amount / row.maps : null, coin), fmt(row.seconds / 60), row.maps, row.intervals];
-    const heads = ['淨收益', '每小時', '每場', '有效分鐘', '場數', '有效區間'];
-    table('pDaily', ['日期', ...heads], [...daily.values()].map(row => [...row.label, ...summarize(row)]));
-    table('pStrategies', ['策略', '監控範圍', ...heads], [...strategies.values()].map(row =>
-      [...row.label.map(esc), ...summarize(row)]));
-    let cumulative = 0;
-    chart('pCurve', '累計刷圖淨收益（' + coin + '）',
-      [...complete].reverse().map(row => [row.ts, cumulative += row.valuation.net]), Infinity, timeAt);
-    table('pHistory', ['快照時間', '策略與來源', '分類', '有效分鐘／場數', '淨收益', '每小時', '每場',
+    const {history, daily, strategies, totals, points} = profitReport.build(
+      state.data.history, state.data.pending, coin, zone(),
+    );
+    const coverage = row => row.seconds ? fmt(row.known / row.seconds * 100, 2) + '%' : '—';
+    const duration = seconds => fmt(seconds / 60);
+    const summarize = row => [
+      row.known ? drawValue(row.amount, coin) + (row.known < row.seconds ? '（部分）' : '') : '—',
+      drawValue(row.known ? row.amount * 3600 / row.known : null, coin),
+      drawValue(row.maps ? row.amount / row.maps : null, coin),
+      duration(row.seconds), duration(row.known), duration(row.seconds - row.known),
+      coverage(row), row.maps, row.intervals,
+    ];
+    const heads = ['淨收益', '已核對每小時', '已核對每場', '總有效分鐘', '已核對分鐘', '未知分鐘',
+      '時間覆蓋率', '已核對場數', '已核對區間'];
+    const partial = totals.known < totals.seconds;
+    $('pCoverage').textContent = [
+      '總有效時間 ' + duration(totals.seconds) + ' 分鐘',
+      '已核對 ' + duration(totals.known) + ' 分鐘',
+      '未知 ' + duration(totals.seconds - totals.known) + ' 分鐘',
+      '時間覆蓋率 ' + coverage(totals),
+      partial ? '未知時段保留於歷史，收益只涵蓋已核對部分' : '',
+    ].filter(Boolean).join(' ｜ ');
+    table('pDaily', ['日期', ...heads], daily.map(row => [...row.label, ...summarize(row)]));
+    table('pStrategies', ['策略', '監控範圍', ...heads], strategies.map(row => {
+      const [strategy, scope, items] = row.label;
+      return [esc(strategy), esc(scope) + '（' + items + ' 種道具）', ...summarize(row)];
+    }));
+    chart('pCurve', (partial ? '部分累計刷圖淨收益' : '累計刷圖淨收益') + '（' + coin + '）',
+      points, Infinity, timeAt);
+    table('pHistory', ['區間止點', '策略與來源', '分類', '有效分鐘／場數', '淨收益', '每小時', '每場',
       '數量變動', '持有價差', '可比資產變化', '外部淨流入', '範圍內耗材', '範圍外成本', '估價覆蓋', '明細'],
       history.map(row => {
         const v = row.valuation;
+        const category = v.state === 'baseline' ? (row.phase ? '恢復後新基準' : '期初基準') +
+          (row.seconds ? '・前段未統計' : '') : classifications[v.state];
         return [
-          esc(timeAt(row.ts)), esc(row.strategy + ' ／ ' + sources[row.source]), classifications[v.state],
-          `${fmt(row.seconds / 60)} / ${row.maps}`, drawValue(v.net, coin),
+          esc(timeAt(row.ts)), esc(row.strategy + ' ／ ' + sources[row.source]), category,
+          `${duration(row.seconds)} / ${row.id == null ? '—' : row.maps}`, drawValue(v.net, coin),
           drawValue(v.net == null || !row.seconds ? null : v.net * 3600 / row.seconds, coin),
           drawValue(v.net == null || !row.maps ? null : v.net / row.maps, coin),
           ...[v.quantity, v.change, v.asset, v.external, v.inside_cost, v.outside_cost].map(value => drawValue(value, coin)),
-          v.state === 'baseline' ? '—' : `${v.comparable} / ${v.total}`,
-          `<button data-snapshot="${row.id}">查看</button>`,
+          v.total == null || v.state === 'baseline' ? '—' : `${v.comparable} / ${v.total}`,
+          row.id == null ? '—' : `<button data-snapshot="${row.id}">查看</button>`,
         ];
       }));
     $('pHistory').querySelectorAll('button').forEach(button => {
@@ -359,10 +369,22 @@
       scope: $('pScope').value, quote: $('pCoin').value, cadence: $('pCadence').value}, '開始計時');
   });
   for (const [id, action, label] of [
-    ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時'], ['pEnd', 'end', '場次已結束'],
+    ['pPause', 'pause', '計時已暫停'], ['pResume', 'resume', '已恢復計時，請先建立新基準'],
   ]) {
     bind(id, () => resync(action, {session_id: state.data.session.id}, label));
   }
+  bind('pEnd', () => {
+    show('pFinishPanel', true);
+    renderFinishOptions();
+  });
+  bind('pCancelEnd', () => {
+    show('pFinishPanel', false);
+    renderFinishOptions();
+  });
+  bind('pDiscardEnd', () => {
+    if (state.savingSnapshot) throw Error('請等快照儲存完成');
+    return resync('end', {session_id: state.data.session.id, discard: true}, '場次已結束');
+  });
   bind('pReuse', () => {
     resetSnapshotDraft();
     const previous = state.data.session.previous;
@@ -387,25 +409,37 @@
   };
   $('pAddFlow').onclick = () => addFlow('pFlows');
   $('pReviewAdd').onclick = () => addFlow('pReviewFlows');
-  bind('pSaveSnapshot', async () => {
-    const session = state.data.session;
-    const fields = {session_id: session.id, key: state.snapshotKey ||= key()};
-    if (state.csv !== null) fields.csv = state.csv;
-    else {
-      fields.values = Object.fromEntries(Array.from($('pQuantities').rows, row => {
-        const [quantity, price] = row.querySelectorAll('input');
-        return [row.dataset.item, {quantity: quantity.value, price: price.value}];
-      }));
+  async function saveSnapshot(finish) {
+    if (state.savingSnapshot) return;
+    state.savingSnapshot = true;
+    try {
+      const session = state.data.session;
+      if (!state.snapshotKey || state.snapshotKey.finish !== finish) state.snapshotKey = {finish, id: key()};
+      const fields = {session_id: session.id, key: state.snapshotKey.id, finish,
+        expected_phase: session.phase, expected_snapshot: session.last_snapshot_id};
+      if (state.csv !== null) fields.csv = state.csv;
+      else {
+        fields.values = Object.fromEntries(Array.from($('pQuantities').rows, row => {
+          const [quantity, price] = row.querySelectorAll('input');
+          return [row.dataset.item, {quantity: quantity.value, price: price.value}];
+        }));
+      }
+      if (session.has_baseline) Object.assign(fields, {
+        reviewed: $('pReviewed').checked, maps: $('pMaps').value, flows: flowValues('pFlows'),
+      });
+      await send('snapshot', fields);
+      resetSnapshotDraft();
+      show('pQuantities', true);
+      message(finish === 'end' ? '最後快照已保存，場次已結束' :
+        finish === 'pause' ? '快照已保存，計時已暫停' : '快照已保存');
+      await refresh();
+    } finally {
+      state.savingSnapshot = false;
     }
-    if (session.has_baseline) Object.assign(fields, {
-      reviewed: $('pReviewed').checked, maps: $('pMaps').value, flows: flowValues('pFlows'),
-    });
-    await send('snapshot', fields);
-    resetSnapshotDraft();
-    show('pQuantities', true);
-    message('快照已保存');
-    await refresh();
-  });
+  }
+  bind('pSaveSnapshot', () => saveSnapshot());
+  bind('pSavePause', () => saveSnapshot('pause'));
+  bind('pSaveEnd', () => saveSnapshot('end'));
   bind('pReviewSave', async () => {
     const row = state.review;
     await resync('review', {session_id: row.session_id, snapshot_id: row.id,

@@ -42,28 +42,38 @@ D</textarea>
     <button id="pPause">暫停</button>
     <button id="pResume">繼續</button>
     <button id="pEnd">結束刷圖</button>
-    <small>休息時請暫停。更換道具或倉庫範圍時，請先結束並建立新場次和期初快照。</small>
-    <h4 id="pSnapshotHeading">儲存快照</h4>
-    <p class="muted">填 0 表示已確認為零，留白表示未知。人工單價只在缺少可用市場價時採用，單位為本場計價幣。</p>
-    <button id="pReuse">帶入上期數量</button>
-    <label>CSV <input id="pFile" type="file" accept=".csv,text/csv"></label>
-    <button id="pReadCsv">選用 CSV 快照</button>
-    <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price</small>
-    <div class="scroll"><table>
-      <thead><tr><th>監控道具</th><th>數量</th><th>人工單價（選填）</th></tr></thead>
-      <tbody id="pQuantities"></tbody>
-    </table></div>
-    <div id="pEntryReview" hidden>
-      <label>區間場數 <input id="pMaps" type="number" min="0" max="100000" value="0"></label>
-      <label><input id="pReviewed" type="checkbox"> 已核對所有變動，沒有買賣或換幣</label>
-      <button id="pAddFlow">新增移轉／耗材</button>
-      <div id="pFlows"></div>
+    <p id="pBoundaryHint" class="muted"></p>
+    <div id="pFinishPanel" hidden>
+      <p id="pFinishHint"></p>
+      <button id="pDiscardEnd">確認略過快照並結束</button>
+      <button id="pCancelEnd">返回場次</button>
     </div>
-    <button id="pSaveSnapshot">儲存快照</button>
+    <div id="pCapture">
+      <h4 id="pSnapshotHeading">儲存快照</h4>
+      <p class="muted">填 0 表示已確認為零，留白表示未知。人工單價只在缺少可用市場價時採用，單位為本場計價幣。</p>
+      <button id="pReuse">帶入上期數量</button>
+      <label>CSV <input id="pFile" type="file" accept=".csv,text/csv"></label>
+      <button id="pReadCsv">選用 CSV 快照</button>
+      <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price</small>
+      <div class="scroll"><table>
+        <thead><tr><th>監控道具</th><th>數量</th><th>人工單價（選填）</th></tr></thead>
+        <tbody id="pQuantities"></tbody>
+      </table></div>
+      <div id="pEntryReview" hidden>
+        <label>區間場數 <input id="pMaps" type="number" min="0" max="100000" value="0"></label>
+        <label><input id="pReviewed" type="checkbox"> 已核對所有變動，沒有買賣或換幣</label>
+        <button id="pAddFlow">新增移轉／耗材</button>
+        <div id="pFlows"></div>
+      </div>
+      <button id="pSaveSnapshot">儲存快照</button>
+      <button id="pSavePause" hidden>儲存快照並暫停</button>
+      <button id="pSaveEnd" hidden>儲存最後快照並結束</button>
+    </div>
   </div>
   <h3>區間與策略</h3>
   <label>報表計價 <select id="pReportCoin"><option value="C">Chaos (C)</option><option value="D">Divine (D)</option></select></label>
-  <p class="muted">每日按區間結束的當地日期彙總。收益與策略比較採用已核對且完整估價的區間。市場價最多採用已結束四小時內的成交，並以快照前本機已取得的資料為準。</p>
+  <p class="muted">每日以快照或未統計段截止時的當地日期歸類，跨午夜的區間整段歸到結束日。收益與費率使用已核對且完整估價的時間。市場價採用快照前本機已取得、已結束四小時內的成交。</p>
+  <p id="pCoverage" class="muted"></p>
   <div id="pCurve"></div>
   <div class="scroll"><table id="pDaily"></table></div>
   <h4>策略比較</h4>
@@ -106,10 +116,10 @@ D</textarea>
 <script>
 const $=id=>document.getElementById(id), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])), fmt=(x,n=2)=>x==null||!Number.isFinite(+x)?'—':(+x).toLocaleString('en-US',{maximumFractionDigits:n}), short=x=>String(x??'').split('/').pop(), date=x=>new Date(x*1000).toLocaleString('zh-TW'), sign=x=>x==null?'—':`<span class="${x>=0?'positive':'negative'}">${x>0?'+':''}${fmt(x)}%</span>`;let d={},timerEnd=0;
 const table=(id,heads,rows)=>$(id).innerHTML='<thead><tr>'+heads.map(x=>`<th>${esc(x)}</th>`).join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(x=>`<td>${x}</td>`).join('')+'</tr>').join('')+'</tbody>';
-function chart(id,title,points,maxGap=Infinity,timeLabel=date){if(!points.length){$(id).innerHTML=`<p class="muted">${title}：尚無資料</p>`;return}let lo=Math.min(...points.map(p=>p[1])),hi=Math.max(...points.map(p=>p[1])),xmin=points[0][0],xmax=points.at(-1)[0],X=x=>70+(x-xmin)/(xmax-xmin||1)*710,Y=y=>150-(y-lo)/(hi-lo||1)*115;let path=points.map((p,i)=>`${i&&p[0]-points[i-1][0]<=maxGap?'L':'M'} ${X(p[0])} ${Y(p[1])}`).join(' ');$(id).innerHTML=`<p>${title}</p><svg viewBox="0 0 820 185" role="img" aria-label="${title}"><g stroke="#46565a"><path d="M70 25V150H780" fill="none"/><path d="M70 35H780" stroke-dasharray="4 4"/></g><g fill="#a8b8b9" font-size="11"><text x="5" y="38">${fmt(hi)}</text><text x="5" y="150">${fmt(lo)}</text><text x="70" y="170">${esc(timeLabel(xmin))}</text><text x="780" y="170" text-anchor="end">${esc(timeLabel(xmax))}</text></g><path d="${path}" stroke="#8ed8bd" stroke-width="2.5" fill="none"/>${points.map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="#8ed8bd"><title>${esc(timeLabel(p[0]))}: ${fmt(p[1])}</title></circle>`).join('')}</svg>`}
+function chart(id,title,points,maxGap=Infinity,timeLabel=date){if(!points.length){$(id).innerHTML=`<p class="muted">${title}：尚無資料</p>`;return}let lo=Math.min(...points.map(p=>p[1])),hi=Math.max(...points.map(p=>p[1])),xmin=points[0][0],xmax=points.at(-1)[0],X=x=>70+(x-xmin)/(xmax-xmin||1)*710,Y=y=>150-(y-lo)/(hi-lo||1)*115;let path=points.map((p,i)=>`${i&&!p[2]&&p[0]-points[i-1][0]<=maxGap?'L':'M'} ${X(p[0])} ${Y(p[1])}`).join(' ');$(id).innerHTML=`<p>${title}</p><svg viewBox="0 0 820 185" role="img" aria-label="${title}"><g stroke="#46565a"><path d="M70 25V150H780" fill="none"/><path d="M70 35H780" stroke-dasharray="4 4"/></g><g fill="#a8b8b9" font-size="11"><text x="5" y="38">${fmt(hi)}</text><text x="5" y="150">${fmt(lo)}</text><text x="70" y="170">${esc(timeLabel(xmin))}</text><text x="780" y="170" text-anchor="end">${esc(timeLabel(xmax))}</text></g><path d="${path}" stroke="#8ed8bd" stroke-width="2.5" fill="none"/>${points.map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="#8ed8bd"><title>${esc(timeLabel(p[0]))}: ${fmt(p[1])}</title></circle>`).join('')}</svg>`}
 function options(el,values,selected,label=x=>x){el.innerHTML=values.map(x=>`<option value="${esc(x)}" ${x===selected?'selected':''}>${esc(label(x))}</option>`).join('')}
 async function load(reset=false){try{let q=new URLSearchParams({realm:$('realm').value,league:$('league').value,quote:reset?'':$('quote').value,item:reset?'':$('item').value});let res=await fetch('/data?'+q);if(!res.ok)throw Error('讀取本機資料失敗');d=await res.json();$('league').value=d.league;$('leagues').innerHTML=d.leagues.map(x=>`<option value="${esc(x)}">`).join('');if(document.activeElement!==$('repo'))$('repo').value=d.cloud_repo||'';$('enabled').checked=d.enabled;$('materials').innerHTML=d.market.map(r=>`<option value="${esc(r.item)}">${esc(short(r.item))}</option>`).join('');$('status').textContent=d.status;let feed=d.market_feed;let info=['更新來源 '+feed.source];if(feed.latest_hour!=null)info.push('最新完整時段 '+date(feed.latest_hour)+(feed.last_hour_status==='zero_trades'?'（零成交）':''));if(feed.last_success_at!=null)info.push('本機最後成功 '+date(feed.last_success_at));if(feed.upstream_success_at!=null)info.push('雲端最後成功 '+date(feed.upstream_success_at));if(feed.pending_hour!=null)info.push((feed.state==='missing'?'缺少時段 ':'待同步時段 ')+date(feed.pending_hour));if(feed.retry_at!=null)info.push('暫緩至 '+date(feed.retry_at));if(feed.detail)info.push(feed.detail);$('marketFeed').textContent=info.join(' ｜ ');options($('quote'),d.quotes,d.quote,short);options($('item'),d.market.map(x=>x.item),d.item,short);render();window.loadProfit?.(d.realm,d.league)}catch(e){$('msg').textContent=e.message}}
 function render(){let runs=d.runs,net=r=>r.loot-r.cost,today=runs.filter(r=>new Date(r.ts*1000).toDateString()===new Date().toDateString()).reduce((a,r)=>a+net(r),0),tot=runs.reduce((a,r)=>a+net(r),0),mins=runs.reduce((a,r)=>a+r.minutes,0),maps=runs.reduce((a,r)=>a+r.maps,0);$('metrics').innerHTML=[['今日淨收益',fmt(today)+' D'],['累計淨收益',fmt(tot)+' D'],['每小時淨收益',mins?fmt(tot/mins*60)+' D/h':'—'],['每場淨收益',maps?fmt(tot/maps)+' D':'—'],['記錄遊玩時間',fmt(mins)+' 分鐘']].map(x=>`<div class="card"><small>${x[0]}</small><div class="metric">${x[1]}</div></div>`).join('');let groups=Object.create(null);for(let r of runs){let g=groups[r.strategy]??(groups[r.strategy]={m:0,n:0,p:0,c:0});g.m+=r.minutes;g.n+=r.maps;g.p+=net(r);g.c+=r.cost}table('rank',['策略','場數','成本 D','淨收益 D','D/場','D/h'],Object.entries(groups).sort((a,b)=>b[1].p/b[1].m-a[1].p/a[1].m).map(([s,g])=>[esc(s),g.n,fmt(g.c),fmt(g.p),g.n?fmt(g.p/g.n):'—',fmt(g.p/g.m*60)]));table('runs',['記錄時間','策略','分鐘','場數','產出 D','成本 D','淨收益 D','D/h'],runs.map(r=>[esc(date(r.ts)),esc(r.strategy),r.minutes,r.maps,fmt(r.loot),fmt(r.cost),fmt(net(r)),fmt(net(r)/r.minutes*60)]));let acc=0;chart('profitChart','累計淨收益 D',[...runs].reverse().map(r=>[r.ts,acc+=net(r)]));$('marketTime').textContent=d.last?'最近有成交的歷史時段：'+date(d.last)+' ｜ 計價：'+short(d.quote):'尚無市場資料';let search=$('search').value.toLowerCase();table('market',['道具 ID','成交均價','1h 漲跌','4h 漲跌','24h 漲跌','7d 漲跌','道具成交量','計價通貨成交量','成交量較昨日同時段'],d.market.filter(r=>r.item.toLowerCase().includes(search)).map(r=>[esc(short(r.item)),fmt(r.price,6),sign(r.change1),sign(r.change4),sign(r.change24),sign(r.change168),fmt(r.units),fmt(r.quote_units),sign(r.volume24)]));chart('priceChart','成交均價（'+short(d.quote)+'）',d.hist.map(r=>[r.hour,r.price]),3600);chart('volumeChart','成交道具數量',d.hist.map(r=>[r.hour,r.units]),3600);table('builds',['日期','流派','裝備','詞綴','採用人數 / 樣本','採用率','變動 pp','前次樣本日','關聯材料','價格 24h','成交量較昨日同時段'],d.builds.map(r=>[esc(r.day),esc(r.build),esc(r.item),esc(r.affix),r.players+' / '+r.sample,fmt(r.players/r.sample*100)+'%',r.delta_pp==null?'—':fmt(r.delta_pp)+' pp',esc(r.previous_day||'—'),esc(short(r.material||r.item)),sign(d.market.find(x=>x.item===(r.material||r.item))?.change24),sign(d.market.find(x=>x.item===(r.material||r.item))?.volume24)]))}
 async function post(path,extra){try{let res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':d.csrf},body:JSON.stringify({realm:$('realm').value,league:$('league').value,...extra})});let a=await res.json();if(!res.ok)throw Error(a.error);$('msg').textContent='已提交';await load();return true}catch(e){$('msg').textContent=e.message;return false}}
 function addDrop(){let tr=document.createElement('tr');tr.innerHTML='<td><input placeholder="道具名稱"></td><td><input type="number" min="0" max="100" step="any"></td><td><input type="number" min="0" step="any" value="1"></td><td><input type="number" min="0" step="any"></td><td><button>刪除</button></td>';tr.querySelector('button').onclick=()=>tr.remove();$('drops').append(tr)};$('addDrop').onclick=addDrop;addDrop();$('calcBoss').onclick=()=>{let valid=(el,max=Infinity)=>el.value!==''&&Number.isFinite(+el.value)&&+el.value>=0&&+el.value<=max;let error=()=>$('bossMetrics').textContent='請填有效的成本、時間、成功率及掉落數據';if(!valid($('ticket'))||!valid($('success'),100)||!valid($('seconds'))||+$('seconds').value<=0)return error();let revenue=0;for(let tr of $('drops').rows){let [name,p,q,price]=tr.querySelectorAll('input');if(!valid(p,100)||!valid(q)||!valid(price))return error();revenue+=+p.value/100*+q.value*+price.value}revenue*=+$('success').value/100;let profit=revenue-+$('ticket').value;$('bossMetrics').innerHTML=[['每次期望掉落價值',fmt(revenue)+' D'],['每次期望淨收益',fmt(profit)+' D'],['期望每小時淨收益',fmt(profit*3600/+$('seconds').value)+' D/h']].map(x=>`<div class="card"><small>${x[0]}</small><div class="metric">${x[1]}</div></div>`).join('')};$('saveCloud').onclick=()=>post('/cloud',{repo:$('repo').value});$('bday').value=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);$('addBuild').onclick=()=>{let row=Object.fromEntries(['day','build','item','affix','material','players','sample'].map(k=>[k,$('b'+k).value]));if(!row.day||!row.build||!row.item||row.players===''||!row.sample){$('msg').textContent='請填日期、流派、裝備、人數及樣本';return}post('/build',{rows:[row]})};$('importCsv').onclick=async()=>{let f=$('buildFile').files[0];if(f)post('/build_csv',{csv:await f.text()});else $('msg').textContent='請先選擇 CSV 檔案'};$('apply').onclick=()=>load(true);$('realm').onchange=()=>{$('league').value='';load(true)};$('quote').onchange=()=>{$('item').value='';load()};$('item').onchange=()=>load();$('search').oninput=()=>{if(d.market)render()};$('enabled').onchange=()=>post('/enable',{enabled:$('enabled').checked});$('refresh').onclick=()=>post('/refresh',{});$('addRun').onclick=async()=>{let fields=['strategy','minutes','maps','loot','cost'];if(fields.some(x=>!$(x).value.trim())){$('msg').textContent='請填寫所有收益欄位';return}if(await post('/run',Object.fromEntries(fields.map(x=>[x,$(x).value])))){$('loot').value='';$('cost').value='';$('timer').click()}};$('importBuild').onclick=()=>{try{post('/build',{rows:JSON.parse($('buildJson').value)})}catch(e){$('msg').textContent=e.message}};$('stopTimer').onclick=()=>{timerEnd=0;$('countdown').textContent='已停止'};$('timer').onclick=()=>{timerEnd=Date.now()+Number($('interval').value)*60000;$('minutes').value=$('interval').value;document.title='PoE Analytics';if('Notification'in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{})};setInterval(()=>{if(!timerEnd)return;let s=Math.max(0,Math.ceil((timerEnd-Date.now())/1000));$('countdown').textContent=s?`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`:'時間到：請記錄此段收益';if(!s){timerEnd=0;document.title='【請記錄收益】PoE Analytics';try{if('Notification'in window&&Notification.permission==='granted')new Notification('PoE Analytics：請記錄此段收益')}catch(e){}}},1000);setInterval(()=>load(),60000);load(true);
-</script><script src="/profit.js" defer></script></html>
+</script><script src="/profit_report.js" defer></script><script src="/profit.js" defer></script></html>

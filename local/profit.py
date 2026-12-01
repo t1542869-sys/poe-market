@@ -18,15 +18,20 @@ MAX_TICK_GAP = 20
 MAX_ITEMS = 200
 MAX_UNITS = 2**53 - 1
 MAX_PRICE = 1e18
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def migrate(db, now):
     version = db.execute('PRAGMA user_version').fetchone()[0]
-    if version == SCHEMA_VERSION:
-        return
-    if version != 0:
+    if not 0 <= version <= SCHEMA_VERSION:
         raise ValueError('本機資料庫版本不相容')
+    if version < 1:
+        migrate_initial(db, now)
+    if version < 2:
+        migrate_boundaries(db)
+
+
+def migrate_initial(db, now):
     db.executescript(f"""
         BEGIN IMMEDIATE;
         ALTER TABLE market ADD COLUMN observed_at INTEGER;
@@ -67,9 +72,40 @@ def migrate(db, now):
             request_id TEXT NOT NULL UNIQUE
         );
         CREATE INDEX profit_trades_context ON profit_trades(realm, league, ts);
-        PRAGMA user_version = {SCHEMA_VERSION};
+        PRAGMA user_version = 1;
         COMMIT;
     """)
+
+
+def migrate_boundaries(db):
+    # A new baseline can share the previous phase's final elapsed time.
+    db.execute('PRAGMA foreign_keys=OFF')
+    try:
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            ALTER TABLE profit_sessions ADD COLUMN phase INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE profit_sessions ADD COLUMN stopped_at INTEGER;
+            UPDATE profit_sessions SET phase=1 WHERE state='paused';
+            CREATE TABLE profit_snapshots_next(
+                id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES profit_sessions(id),
+                ts INTEGER NOT NULL, elapsed INTEGER NOT NULL, source TEXT NOT NULL,
+                request_id TEXT NOT NULL, complete INTEGER NOT NULL, reviewed INTEGER NOT NULL,
+                maps INTEGER NOT NULL, valuation TEXT NOT NULL, phase INTEGER NOT NULL,
+                UNIQUE(session_id, request_id), UNIQUE(session_id, phase, elapsed)
+            );
+            INSERT INTO profit_snapshots_next SELECT *, 0 FROM profit_snapshots;
+            DROP TABLE profit_snapshots;
+            ALTER TABLE profit_snapshots_next RENAME TO profit_snapshots;
+            PRAGMA user_version = 2;
+        """)
+        if db.execute('PRAGMA foreign_key_check').fetchone() is not None:
+            raise ValueError('收益資料遷移後的關聯驗證失敗')
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.execute('PRAGMA foreign_keys=ON')
 
 
 @contextmanager
@@ -122,7 +158,8 @@ def amount(value, optional=False):
 def recover(db):
     with db:
         db.execute("""
-            UPDATE profit_sessions SET state='paused', clock_at=NULL, status='程式重啟，請繼續計時'
+            UPDATE profit_sessions SET state='paused', stopped_at=clock_at, clock_at=NULL,
+                status='程式重啟，恢復後請建立新基準', phase=phase+1, revision=revision+1
             WHERE state='running'
         """)
 
@@ -138,8 +175,8 @@ def advance(db, now):
                    (gap, now, row['id']))
     else:
         db.execute("""
-            UPDATE profit_sessions SET state='paused',clock_at=NULL,status='計時中斷，請繼續計時',
-                revision=revision+1 WHERE id=?
+            UPDATE profit_sessions SET state='paused', stopped_at=clock_at, clock_at=NULL,
+                status='計時中斷，恢復後請建立新基準', phase=phase+1, revision=revision+1 WHERE id=?
         """, (row['id'],))
 
 
@@ -190,7 +227,21 @@ def start(db, realm, league, form, now):
         return result.lastrowid
 
 
-def transition(db, realm, league, sid, action, now):
+def set_session_state(db, row, state, now):
+    leaving_play = row['state'] == 'running' and state != 'running'
+    pause_boundary = leaving_play and state == 'paused'
+    stopped_at = now if leaving_play else row['stopped_at']
+    try:
+        db.execute("""
+            UPDATE profit_sessions SET state=?,clock_at=?,stopped_at=?,ended_at=?,status=NULL,
+                phase=phase+?,revision=revision+1 WHERE id=?
+        """, (state, now if state == 'running' else None, stopped_at,
+              now if state == 'ended' else None, pause_boundary, row['id']))
+    except sqlite3.IntegrityError:
+        raise ValueError('請先暫停其他正在計時的場次') from None
+
+
+def transition(db, realm, league, sid, action, now, discard=False):
     with write(db):
         advance(db, now)
         row = session_row(db, sid, realm, league)
@@ -200,11 +251,13 @@ def transition(db, realm, league, sid, action, now):
         state = transitions.get((row['state'], action))
         if state is None:
             raise ValueError('這個場次無法執行該操作')
-        try:
-            db.execute('UPDATE profit_sessions SET state=?, clock_at=?, ended_at=?, status=NULL, revision=revision+1 WHERE id=?',
-                       (state, now if state == 'running' else None, now if state == 'ended' else None, sid))
-        except sqlite3.IntegrityError:
-            raise ValueError('請先暫停其他正在計時的場次') from None
+        if state == 'ended' and discard is not True:
+            last = preceding(db, sid)
+            if last is None:
+                raise ValueError('尚無期初快照，請先建立基準或明確略過快照後結束')
+            if last['elapsed'] < row['elapsed']:
+                raise ValueError('仍有未快照的有效時間，請儲存最後快照或確認略過')
+        set_session_state(db, row, state, now)
 
 
 def market_leg(db, realm, league, item, quote, at):
@@ -283,11 +336,12 @@ def saved_items(db, snapshot_id):
     }
 
 
-def preceding(db, sid, snapshot_id=None):
+def preceding(db, sid, snapshot_id=None, phase=None):
     return db.execute("""
-        SELECT * FROM profit_snapshots WHERE session_id=? AND (? IS NULL OR id<?)
+        SELECT * FROM profit_snapshots WHERE session_id=?
+            AND (? IS NULL OR id<?) AND (? IS NULL OR phase=?)
         ORDER BY id DESC LIMIT 1
-    """, (sid, snapshot_id, snapshot_id)).fetchone()
+    """, (sid, snapshot_id, snapshot_id, phase, phase)).fetchone()
 
 
 def interval(db, session, previous, current, at, flows, reviewed, preserved_prices=None):
@@ -402,6 +456,9 @@ def review_fields(form):
 
 
 def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=None, revision=None):
+    finish = form.get('finish')
+    if finish not in (None, 'pause', 'end') or (finish and source == 'auto'):
+        raise ValueError('快照操作無效')
     with write(db):
         advance(db, now)
         session = session_row(db, sid, realm, league)
@@ -409,25 +466,31 @@ def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=N
                               (sid, key)).fetchone()
         if existing:
             return existing['id']
-        if session['state'] == 'ended':
-            raise ValueError('場次已結束')
-        previous = preceding(db, sid)
+        last = preceding(db, sid)
+        previous = preceding(db, sid, phase=session['phase'])
         if source == 'auto':
             if (session['state'] != 'running' or revision != session['revision']
                     or (previous['id'] if previous else 0) != due_from):
                 return None
             if previous and session['elapsed'] - previous['elapsed'] < session['cadence']:
                 return None
-        if previous and (session['elapsed'] <= previous['elapsed'] or now < previous['ts']):
+        if session['state'] != 'running':
+            raise ValueError('場次已結束' if session['state'] == 'ended' else '請先繼續計時，再建立新基準')
+        if ('expected_phase' in form and form['expected_phase'] != session['phase']
+                or 'expected_snapshot' in form and form['expected_snapshot'] != (last['id'] if last else 0)):
+            raise ValueError('場次或上一筆快照已更新，請核對本段後再儲存')
+        if finish and previous is None:
+            raise ValueError('尚無本段的期初快照，請先建立基準')
+        if (previous and session['elapsed'] <= previous['elapsed']) or (last and now < last['ts']):
             raise ValueError('本區間尚無新增有效時間，請先繼續計時')
         items = item_values(db, session, form, source, now)
         reviewed, maps, flows = review_fields(form)
         summary, priced_flows = interval(db, session, previous, items, now, flows, reviewed)
         result = db.execute("""
-            INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation)
-            VALUES(?,?,?,?,?,?,?,?,?)
+            INSERT INTO profit_snapshots(session_id,ts,elapsed,source,request_id,complete,reviewed,maps,valuation,phase)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
         """, (sid, now, session['elapsed'], source, key, not summary['unknown'], reviewed, maps,
-              json.dumps(summary, ensure_ascii=False)))
+              json.dumps(summary, ensure_ascii=False), session['phase']))
         snapshot_id = result.lastrowid
         db.executemany('INSERT INTO profit_items VALUES(?,?,?,?)', [
             (snapshot_id, item, row['units'], json.dumps(row['price'], ensure_ascii=False))
@@ -435,6 +498,8 @@ def snapshot(db, realm, league, sid, key, form, now, source='manual', due_from=N
         ])
         save_flows(db, snapshot_id, priced_flows)
         db.execute('UPDATE profit_sessions SET retry_at=NULL, status=NULL WHERE id=?', (sid,))
+        if finish:
+            set_session_state(db, session, 'paused' if finish == 'pause' else 'ended', now)
         return snapshot_id
 
 
@@ -444,7 +509,7 @@ def review(db, realm, league, sid, snapshot_id, form):
         row = db.execute('SELECT * FROM profit_snapshots WHERE id=? AND session_id=?', (snapshot_id, sid)).fetchone()
         if row is None:
             raise ValueError('找不到這筆快照')
-        previous = preceding(db, sid, snapshot_id)
+        previous = preceding(db, sid, snapshot_id, phase=row['phase'])
         if previous is None:
             raise ValueError('期初快照沒有區間可分類')
         reviewed, maps, flows = review_fields(form)
@@ -480,7 +545,7 @@ def automatic_candidate(db, now):
         """, (now,)).fetchone()
         if session is None:
             return None
-        last = preceding(db, session['id'])
+        last = preceding(db, session['id'], phase=session['phase'])
         if last and session['elapsed'] - last['elapsed'] < session['cadence']:
             return None
         return session, last['id'] if last else 0
@@ -492,48 +557,72 @@ def automatic_failure(db, sid, message, retry_at):
                    (message, retry_at, sid))
 
 
+def scope_key(session):
+    return json.dumps([session['scope'], sorted(json.loads(session['items'])),
+                       json.loads(session['tabs'])], ensure_ascii=False)
+
+
+def unsaved_interval(session, last):
+    elapsed = session['elapsed'] - (last['elapsed'] if last else 0)
+    ended = session['state'] == 'ended'
+    if not elapsed and (not ended or last):
+        return None
+    state = ('unbaselined' if last is None else 'discarded') if ended else 'unsnapped'
+    cutoff = session['clock_at'] or session['stopped_at'] or session['ended_at']
+    return dict(id=None, session_id=session['id'], ts=cutoff or session['created_at'],
+                seconds=elapsed, maps=0, source='unsaved', phase=session['phase'],
+                strategy=session['strategy'], scope=session['scope'], quote=session['quote'],
+                scope_key=scope_key(session), valuation=dict(state=state, net=None))
+
+
 def active_session(db, realm, league):
     row = db.execute("SELECT * FROM profit_sessions WHERE realm=? AND league=? AND state<>'ended'",
                      (realm, league)).fetchone()
     if row is None:
-        return None
+        return None, None
+    last = preceding(db, row['id'])
+    previous = last if last and last['phase'] == row['phase'] else None
     session = dict(row)
     session['items'] = json.loads(session['items'])
     session['tabs'] = json.loads(session['tabs'])
-    previous = preceding(db, session['id'])
-    session['previous'] = saved_items(db, previous['id']) if previous else {}
+    session['previous'] = saved_items(db, last['id']) if last else {}
     session['has_baseline'] = previous is not None
-    session['last_snapshot_id'] = previous['id'] if previous else 0
-    session['remaining'] = max(0, (previous['elapsed'] if previous else 0)
-                               + session['cadence'] - session['elapsed'])
-    return session
+    session['last_snapshot_id'] = last['id'] if last else 0
+    session['remaining'] = max(0, session['cadence'] - (session['elapsed'] - previous['elapsed'])) if previous else None
+    return session, unsaved_interval(row, last)
 
 
 def view(db, realm, league, include_history=True):
-    session = active_session(db, realm, league)
+    session, pending = active_session(db, realm, league)
     if not include_history:
-        return dict(session=session)
+        return dict(session=session, pending=pending)
     history = []
     rows = db.execute("""
-        SELECT p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,
+        SELECT p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,p.phase,
                s.strategy,s.scope,s.quote,s.items,s.tabs
         FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
         WHERE s.realm=? AND s.league=? ORDER BY p.session_id,p.id
     """, (realm, league))
-    previous_elapsed = {}
+    last = {}
     for row in rows:
         record = dict(row)
         valuation = json.loads(record['valuation'])
         # The per-item prices and contributions are loaded only for a selected snapshot.
         record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
                                'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
-        items = sorted(json.loads(record.pop('items')))
-        tabs = json.loads(record.pop('tabs'))
-        record['scope_key'] = json.dumps([record['scope'], items, tabs], ensure_ascii=False)
+        record['scope_key'] = scope_key(record)
+        del record['items'], record['tabs']
         sid = record['session_id']
-        record['seconds'] = record['elapsed'] - previous_elapsed.get(sid, record['elapsed'])
-        previous_elapsed[sid] = record['elapsed']
+        previous = last.get(sid)
+        record['seconds'] = record['elapsed'] - (previous['elapsed'] if previous else 0)
+        last[sid] = record
         history.append(record)
+    for ended in db.execute("""
+        SELECT * FROM profit_sessions WHERE realm=? AND league=? AND state='ended'
+    """, (realm, league)):
+        tail = unsaved_interval(ended, last.get(ended['id']))
+        if tail:
+            history.append(tail)
     trades = []
     for row in db.execute('SELECT * FROM profit_trades WHERE realm=? AND league=? ORDER BY id DESC', (realm, league)):
         trade_row = dict(row)
@@ -541,8 +630,8 @@ def view(db, realm, league, include_history=True):
                                  if row['kind'] == 'sale' and row['basis'] is not None else None)
         del trade_row['request_id']
         trades.append(trade_row)
-    history.sort(key=lambda record: (record['ts'], record['id']), reverse=True)
-    return dict(session=session, history=history, trades=trades)
+    history.sort(key=lambda record: (record['ts'], record['id'] or 0), reverse=True)
+    return dict(session=session, pending=pending, history=history, trades=trades)
 
 
 def detail(db, realm, league, sid, snapshot_id):
@@ -554,4 +643,4 @@ def detail(db, realm, league, sid, snapshot_id):
              db.execute('SELECT kind,item,units,note,price FROM profit_flows WHERE snapshot_id=?', (snapshot_id,))]
     return dict(items=saved_items(db, snapshot_id), flows=flows, reviewed=bool(row['reviewed']),
                 maps=row['maps'], valuation=json.loads(row['valuation']),
-                baseline=preceding(db, sid, snapshot_id) is None)
+                baseline=preceding(db, sid, snapshot_id, phase=row['phase']) is None)
