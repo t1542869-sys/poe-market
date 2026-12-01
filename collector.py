@@ -47,8 +47,7 @@ def collect(fetch=fetch_hour, now=None, root=ROOT, pause=time.sleep, max_hours=2
             expected = boundary + 12 * 60
             if expected > checked_at:
                 expected -= HOUR
-            record['expected_slot_at'] = expected
-            record['slot_delay_seconds'] = checked_at - expected
+            record['latest_due_slot_at'] = expected
             state['last_scheduled_execution'] = record
         state['last_execution'] = record
     realms = state['realms']
