@@ -1,6 +1,24 @@
 <!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PoE Analytics</title><link rel="stylesheet" href="/dashboard.css"><header><h1>PoE Analytics</h1><p class="muted">個人刷圖收益 · 真實通貨成交 · 流派與詞綴觀察</p></header>
 <section><label>遊戲 <select id="realm"><option value="poe1">PoE 1 國際服 PC</option><option value="poe2">PoE 2 國際服</option></select></label><label>聯盟 <input id="league" list="leagues" placeholder="輸入聯盟名稱"></label><datalist id="leagues"></datalist><button id="apply">切換</button> <span id="msg" class="warn"></span><p><label>雲端市場 GitHub 儲存庫 <input id="repo" placeholder="帳號/儲存庫名稱"></label><button id="saveCloud">儲存雲端設定</button> <small>留空使用本機直接收集；不會上傳個人資料。</small></p><p><label><input id="enabled" type="checkbox"> 每小時自動更新市場資料</label><button id="refresh">立即更新</button> <span id="status" class="muted"></span></p><p id="marketFeed" class="muted"></p></section>
 <section>
+  <details id="itemNameSetup">
+    <summary>雙語道具名稱</summary>
+    <p>選遊戲後，將已獲准供本機個人、非商業使用的兩份原始語言檔選入。資料只存於本機。更新時可選擇較新的對應語言檔。</p>
+    <label>名稱版本 <select id="itemNameRealm"><option value="poe1">PoE1</option><option value="poe2">PoE2</option></select></label>
+    <p><a id="itemNameEnSource" target="_blank" rel="noopener noreferrer">英文來源（開啟後另存）</a>
+      · <a id="itemNameZhSource" target="_blank" rel="noopener noreferrer">繁中來源（開啟後另存）</a></p>
+    <label>英文 base_items 檔 <input id="itemNameEnglish" type="file" accept=".json,application/json"></label>
+    <label>繁中 base_items 檔 <input id="itemNameTraditional" type="file" accept=".json,application/json"></label>
+    <button id="itemNameImport" type="button">匯入名稱</button>
+    <button id="itemNameAudit" type="button">核對市場覆蓋</button>
+    <button id="itemNameReload" type="button" hidden>重新整理並套用</button>
+    <p id="itemNameStatus" role="status"></p>
+    <details id="itemNameUnresolved" hidden><summary>查看缺少雙語名稱的 GGG ID</summary>
+      <textarea id="itemNameMissing" readonly rows="6" aria-label="缺少名稱的 GGG ID"></textarea></details>
+  </details>
+</section>
+
+<section>
 <details id="modules"><summary>市場量價、自選、流派與供需研究</summary>
   <div>
     <label>模組 <select id="moduleName">
@@ -17,7 +35,7 @@
   </details>
   <div id="moduleFilters" hidden>
     <label>計價 <select id="moduleCoin"><option>C</option><option>D</option></select></label>
-    <label>搜尋道具 <input id="moduleSearch" type="search" placeholder="繁中、英文、簡稱或 ID"></label>
+    <label>搜尋道具 <input id="moduleSearch" type="search" placeholder="繁體中文或英文"></label>
     <label>道具分類 <select id="moduleCategory"><option value="">全部</option></select></label>
     <label>排序 <select id="moduleSort"><option value="amount">成交總額</option><option value="volume">成交量</option><option value="relative">相對成交量</option><option value="price">均價</option><option value="name">英文名稱</option></select></label>
     <label>歷史整點（UTC） <input id="moduleHour" type="datetime-local" step="3600"></label>
@@ -66,10 +84,10 @@
     <h3>開始新場次</h3>
     <label>策略 <input id="pStrategy" placeholder="如 T17 強化刷圖"></label>
     <label>監控範圍 <input id="pScope" placeholder="如 通貨倉庫＋掉落頁"></label>
-    <label>計價幣 <select id="pCoin"><option value="C">Chaos (C)</option><option value="D">Divine (D)</option></select></label>
+    <label>計價幣 <select id="pCoin"><option value="C">混沌石 · Chaos Orb (C)</option><option value="D">神聖石 · Divine Orb (D)</option></select></label>
     <label>提醒間隔 <select id="pCadence"><option>15</option><option selected>30</option></select> 分鐘</label>
     <div id="pItemEntry">
-      <label>搜尋道具 <input id="pItemSearch" type="search" placeholder="繁中、英文或簡稱"></label>
+      <label>搜尋道具 <input id="pItemSearch" type="search" placeholder="繁體中文或英文"></label>
       <label>道具 <select id="pItemPicker"></select></label>
       <button id="pPickItem">加入監控</button>
       <div id="pDraftItems"></div>
@@ -119,13 +137,13 @@ D</textarea></label>
       <p class="muted">填 0 表示已確認為零，留白表示未知。人工單價只在缺少可用市場價時採用，單位為本場計價幣。</p>
       <button id="pReuse">帶入上一筆道具及數量</button>
       <div id="pEditItems" hidden>
-        <label>新增道具 <input id="pSessionItemSearch" type="search" placeholder="繁中、英文或簡稱"></label>
+        <label>新增道具 <input id="pSessionItemSearch" type="search" placeholder="繁體中文或英文"></label>
         <select id="pSessionItemPicker" aria-label="選擇新增道具"></select>
         <button id="pSessionAdd">加入快照</button>
       </div>
       <label>CSV <input id="pFile" type="file" accept=".csv,text/csv"></label>
       <button id="pReadCsv">選用 CSV 快照</button>
-      <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price。PoE2 可用名稱或簡稱。</small>
+      <small id="pCsvSelected">CSV 欄位為 item,quantity，可加 price。PoE2 可用完整中英文名稱。</small>
       <div class="scroll"><table>
         <thead><tr><th>監控道具</th><th>數量</th><th>人工單價（選填）</th></tr></thead>
         <tbody id="pQuantities"></tbody>
@@ -144,7 +162,7 @@ D</textarea></label>
     </div>
   </div>
   <h3>區間與策略</h3>
-  <label>報表計價 <select id="pReportCoin"><option value="C">Chaos (C)</option><option value="D">Divine (D)</option></select></label>
+  <label>報表計價 <select id="pReportCoin"><option value="C">混沌石 · Chaos Orb (C)</option><option value="D">神聖石 · Divine Orb (D)</option></select></label>
   <p class="muted">每日以快照或未統計段截止時的當地日期歸類，跨午夜的區間整段歸到結束日。收益與費率使用已核對且完整估價的時間。市場價採用快照前本機已取得、已結束四小時內的成交。</p>
   <p id="pCoverage" class="muted"></p>
   <div id="pCurve"></div>
@@ -178,7 +196,7 @@ D</textarea></label>
     <summary>手動真實交易</summary>
     <p class="muted">以報表選定的計價幣記錄實際收付總額。出售且填入成本才會計算已實現收益。</p>
     <label>類型 <select id="pTradeKind"><option value="sale">出售</option><option value="buy">買入</option><option value="exchange">換幣</option></select></label>
-    <label>道具 <input id="pTradeItem"></label>
+    <label>道具 <input id="pTradeItem" list="pProfitNameHints" placeholder="搜尋繁中或英文名稱"></label>
     <label>數量 <input id="pTradeUnits" type="number" min="1"></label>
     <label>實際收付總額 <input id="pSettlement" type="number" min="0" step="any"></label>
     <label>出售成本 <input id="pBasis" type="number" min="0" step="any" placeholder="選填"></label>
@@ -216,6 +234,7 @@ D</textarea></label>
     <td><button type="button">刪除</button></td>
   </tr>
 </template>
+<datalist id="pProfitNameHints"></datalist>
 <template id="profitFlowFields">
   <div>
     <label>類型 <select>
@@ -223,7 +242,7 @@ D</textarea></label>
       <option value="inside_cost">範圍內消耗</option><option value="outside_cost">範圍外支付成本</option>
       <option value="internal">範圍內移轉</option>
     </select></label>
-    <label>道具 ID <input placeholder="C、D 或市場 ID"></label>
+    <label>道具 <input list="pProfitNameHints" placeholder="搜尋繁中或英文名稱"></label>
     <label>數量 <input type="number" min="1" step="1"></label>
     <label>備註 <input></label>
     <button type="button">刪除此列</button>

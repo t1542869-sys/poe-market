@@ -14,8 +14,10 @@ else:
     from public_cache import backup_path, path_for
 
 
-def private_root():
-    selected = Path(os.environ.get('POE_PRIVATE_ROOT', str(Path.home() / '.poe-analytics'))).expanduser()
+def private_root(selected=None):
+    if selected is None:
+        selected = os.environ.get('POE_PRIVATE_ROOT', str(Path.home() / '.poe-analytics'))
+    selected = Path(selected).expanduser()
     if selected.is_symlink():
         raise ValueError('私人資料夾不能是符號連結')
     root = selected.resolve()

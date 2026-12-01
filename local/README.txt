@@ -46,15 +46,21 @@ Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
 
 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
 
-道具名稱與市場
+雙語道具名稱及更新
 
-- 展開「市場量價、自選、流派與供需研究」，選「交易所行情」。可用繁中、英文、簡稱或原始 ID 搜尋，按 Enter 或「讀取」套用。分類、C／D、排序和整點可切換。按道具名稱才讀取 24 小時、3 天或 7 天圖表，價格和成交量共用 UTC 時軸。折算價會標示橋接幣；折算的成交量來自實際第一腿，折算成交總額留白。掛單仍在「獨立估價與掛單」。
-- PoE2 的收益可從道具清單選擇，不必輸入 ID。在場次中可帶入上一筆道具與數量，也可增減列。未知數量留白。快照會先使用既有 GGG 市價，缺價時才採用人工價格。CSV 支援 item,quantity，可加 price；item 可用唯一中英文名稱、簡稱或 GGG ID。新增或移除監控道具使當段相關數量不可比，避免將差額誤算為掉落或消耗。
-- 未核對名稱的道具以原始識別尾碼呈現，保留可搜尋及選擇。若取得可使用的精準中英文對照，可在私人目錄放入 item-names.json，重新載入頁面。此檔不會上傳或影響 GGG ID、倉庫計量及歷史紀錄。
-- 名稱檔需要 source（來源說明）、license（使用授權說明）、realms（poe1／poe2）。各遊戲以完整 GGG ID 作鍵，內容須有 en、zh，可加 aliases 字串陣列。PoE1 若有核對過的 Exilence beta.4 定義，可加 identity，其欄位為 name、type_line、frame_type、tier、variant、corrupted；符合單一精準身分時才匯入。僅供合成範例的格式如下。
+1. 展開首頁「雙語道具名稱」，選 PoE1 或 PoE2。用「英文來源」及「繁中來源」開啟建議版本，將依法可供個人、非商業本機使用的兩份原始 JSON 另存。PoE1 為 en.json 與 zh-Hant.json，PoE2 為 en.json 與 base_items.json。
+2. 選入兩份檔案，按「匯入名稱」，檢視完整中英文覆蓋筆數。另一代重複一次，最後按「重新整理並套用」。資料只有本機私人目錄內的 item-localizations-poe1.json 或 item-localizations-poe2.json。程式無須外部帳號，也不會上傳名稱檔或個人資料。
+3. 搜尋完整或部分繁中及英文。顯示名稱相同的道具保留獨立選項，以同名序號區分，可查看選項的完整 Metadata ID。CSV 同名衝突時請使用道具選單確認正確變體。PoE2 的選單包含無公開行情、但有完整名稱的基底；估價仍沿用既有規則。
+4. 有新遊戲版本時，先按「核對市場覆蓋」。程式會比對目前公開樣本與本機快取觀測到的 ID。若有缺口，可選入兩份較新的原始語言檔。覆蓋不足的更新會列出缺少雙語的 ID，保留原資料。程式記錄兩份檔案的 SHA-256 供版本比對。
 
-  {"source":"本機合成範例","license":"測試資料","realms":{"poe2":{"Metadata/Items/Currency/Example":{"en":"Example Orb","zh":"範例石","aliases":["example"]}}}}
+來源與驗收
 
-- 以 python -m local.item_catalog 產生觀測覆蓋與逐 ID 缺口；--catalog-directory 可指定已有授權名稱檔的私人目錄。維護者可用 --ids 匯出更新過的 GGG ID 清單。比對依照 GGG 的公開 Currency Exchange 檔案。GGG Data Exports 未提供全量雙語道具映射；RePoE 將其程式授權與 GGG 所有的生成資料分開說明。本版包含個別通用名稱，完整名稱及圖示需有可確認授權的資料來源。
-  https://www.pathofexile.com/developer/docs/data
-  https://github.com/brather1ng/RePoE/blob/master/LICENSE.md
+- PathOfExile_Translated 固定 ab5c6a714462f1a6428dad7270f7c8822acf3994，資料索引生成於 2026-11-20。PoE1 使用 dist/poe1/base_items/en.json 與 zh-Hant.json，PoE2 英文使用 dist/poe2/base_items/en.json。生成資料由 GGG 所有，程式的 MIT 授權未授予全量遊戲文字的再分發權。
+  https://github.com/gw1108/PathOfExile_Translated/tree/ab5c6a714462f1a6428dad7270f7c8822acf3994
+- PoE2 繁中使用 ackness 的 6587db723a8c6334953c2b8fd141900a8550427d，目標版本為 0.5.5.8 國際服，繁中基底名由既有語言包保留；該專案聲明未授予來源文字的新授權。全量檔由使用者自行合法取得，Analytics 僅在本機內合併。
+  https://github.com/ackness/poe2-zh-cn-stats/tree/6587db723a8c6334953c2b8fd141900a8550427d/inputs/locale-0.5.5.8
+  https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy
+- PoE1 的兩筆英文佔位已按確切 ID 與英文名稱核對為「開創者的崇高石」及「原始崇高石」。兩代資料按大小寫敏感的完整 ID 配對；文字可能因來源版本不同而改名，按新版檔重新匯入即可。
+  https://poedb.tw/tw/Originators_Exalted_Orb
+  https://poedb.tw/tw/Primordial_Exalted_Orb
+- 以公開資料提交 b0d6028 驗收，匯入後 PoE1 為 928/928、PoE2 為 664/664。目錄分別有 5,178 與 4,899 筆可用雙語名稱。維護者可在目前行情工作樹執行 python -m local.item_catalog --catalog-directory 私人目錄 --summary 核對覆蓋，省略 --summary 可列出缺口。使用 --ids 可更新 local/observed-items.json 的公開 ID 基準。全量名稱資料留在本機私人目錄。

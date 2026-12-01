@@ -151,12 +151,13 @@
     for (const [picker, input] of [['pItemPicker', 'pItemSearch'], ['pSessionItemPicker', 'pSessionItemSearch']]) {
       const el = $(picker);
       options(el, ItemNames.search(state.realm, itemPool(), $(input).value), el.value, itemName);
+      for (const option of el.options) option.title = option.value;
     }
   }
 
   function normalizedItem(token) {
     const raw = token.split('|')[0].trim();
-    return raw === 'C' || raw === 'D' ? ItemNames.search(state.realm, ItemNames.ids(state.realm), raw, 1)[0] || raw : raw;
+    return ItemNames.coinId(raw);
   }
 
   function draftItems() {
@@ -344,7 +345,14 @@
   function addFlow(container, flow = {}) {
     const row = $('profitFlowFields').content.firstElementChild.cloneNode(true);
     const [item, units, note] = row.querySelectorAll('input');
-    item.value = flow.item ?? '';
+    if (flow.item) {
+      item.value = itemName(flow.item);
+      item.dataset.originalId = flow.item;
+    }
+    item.oninput = () => {
+      delete item.dataset.originalId;
+      suggestItems(item.value);
+    };
     units.value = flow.units ?? '';
     note.value = flow.note ?? '';
     row.querySelector('select').value = flow.kind || 'in';
@@ -355,9 +363,19 @@
   function flowValues(container) {
     return Array.from($(container).children, row => {
       const [item, units, note] = row.querySelectorAll('input');
-      return {kind: row.querySelector('select').value, item: item.value, units: units.value, note: note.value};
+      return {kind: row.querySelector('select').value,
+        item: item.dataset.originalId || ItemNames.resolve(state.realm, item.value),
+        units: units.value, note: note.value};
     });
   }
+
+  function suggestItems(query) {
+    const prefix = query.trim();
+    const ids = prefix ? ItemNames.search(state.realm, itemPool(), prefix, 30) : [];
+    $('pProfitNameHints').replaceChildren(...ids.map(id => new Option(itemName(id), itemName(id))));
+  }
+
+  $('pTradeItem').oninput = () => suggestItems($('pTradeItem').value);
 
   function renderReports() {
     if (!state.data) return;
@@ -773,6 +791,7 @@
       kind: 'pTradeKind', item: 'pTradeItem', units: 'pTradeUnits', settlement: 'pSettlement',
       basis: 'pBasis', fees: 'pFees', note: 'pTradeNote',
     })) fields[name] = $(id).value;
+    fields.item = ItemNames.resolve(state.realm, fields.item);
     await send('trade', fields);
     state.tradeKey = null;
     for (const id of ['pTradeItem', 'pTradeUnits', 'pSettlement', 'pBasis', 'pTradeNote']) $(id).value = '';

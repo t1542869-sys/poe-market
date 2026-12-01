@@ -233,7 +233,7 @@
   }
   async function estimateHistory(item) {
     const data=await get('estimates',{league_id:state.scope[1],category:state.scope[2],item_key:item.item_key});
-    showDetail(item.name+'（估價）');
+    showDetail(name(item.id)+'（估價）');
     makeTable(details,['觀測時間','Chaos 估價','Divine 估價','掛單數','真實成交'],
       data.rows.map(row=>[time(row.observed_at),row.value?.values?.chaosValue,row.value?.values?.divineValue,
                          row.value?.listing_count,'未知']));
@@ -246,7 +246,7 @@
     if(data.scope)scope.value=JSON.stringify(data.scope);
     $('moduleEstimateFilter').hidden=!data.scopes?.length;
     makeTable(rows,['道具','變體','Chaos 估價','Divine 估價','參考幣估價','掛單數','真實成交'],
-      data.rows.map(row=>[button(row.name,()=>estimateHistory(row)),JSON.stringify(row.variant),
+      data.rows.map(row=>[button(name(row.id),()=>estimateHistory(row)),JSON.stringify(row.variant),
                         row.values.chaosValue,row.values.divineValue,row.values.primaryValue,row.listing_count,'未知']));
   }
   function adoption(data) {

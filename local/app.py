@@ -1,5 +1,6 @@
 """Local read-only PoE market analytics. Python 3.10+, no dependencies."""
 import json, sqlite3, time, threading, urllib.request, urllib.parse, math, os, re, csv, io, sys, webbrowser, secrets
+from contextlib import closing
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -460,6 +461,12 @@ def local_item_names(realm):
     return item_catalog.names(realm, storage_paths.private_root())
 
 
+def market_item_ids(realm):
+    with closing(db()) as c:
+        cached = c.execute('SELECT DISTINCT item FROM public_market.market WHERE realm=?', (realm,))
+        return set(item_catalog.bundled_ids(realm)) | {ident for ident, in cached}
+
+
 def profit_action(action, realm, league, a):
     global EXILENCE, EXILENCE_STATUS
     at_ms = int(time.time() * 1000)
@@ -652,15 +659,16 @@ class Handler(BaseHTTPRequestHandler):
                                         query.get('series') != ['0']), csrf=CSRF))
         try:
             if url.path == '/item-names':
-                result = {'ids': item_catalog.bundled_ids(realm)}
+                result = {}
                 try:
                     result['items'] = local_item_names(realm)
                 except (ValueError, OSError):
-                    result.update(items=item_catalog.builtin(realm), warning='本機名稱檔無法使用，已保留內建名稱')
-                # Exact identity tuples are used server-side for snapshot matching only.
-                result['items'] = {ident: {key: value for key, value in row.items() if key != 'identity'}
-                                   for ident, row in result['items'].items()}
+                    result.update(items=item_catalog.builtin(realm), warning='本機名稱檔無法使用，請重新匯入')
+                result['items'] = {ident: dict(zh=row['zh'], en=row['en'])
+                                   for ident, row in result['items'].items() if item_catalog.bilingual(row)}
                 return self.reply(result)
+            if url.path == '/item-names/status':
+                return self.reply(item_catalog.status(realm, storage_paths.private_root(), market_item_ids(realm)))
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:
@@ -716,6 +724,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({'error': '資料大小無效'}, 413)
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
+            if self.path == '/item-names/import':
+                result = item_catalog.install(realm, storage_paths.private_root(), a['english'],
+                                              a['traditional'], market_item_ids(realm))
+                return self.reply(result, 200 if result['saved'] else 422)
             if self.path == '/modules/import' and dashboard is not None:
                 return self.reply(dashboard.import_local(a.get('name'),realm,league,a.get('payload')))
             if self.path == '/storage':
