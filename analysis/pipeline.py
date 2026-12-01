@@ -76,6 +76,10 @@ if __name__=='__main__':
     parser.add_argument('--out',type=Path,default=Path('analysis'))
     parser.add_argument('--approved',type=Path,default=Path('analysis/approved'))
     parser.add_argument('--source-commit',required=True)
+    parser.add_argument('--if-due', action='store_true', help='Skip all research work in an already-published UTC slot')
     parser.add_argument('--as-of',type=int,default=int(time.time()))
     args=parser.parse_args()
-    cycle(args.market,args.out,args.as_of,args.source_commit,load_approved(args.approved,args.as_of))
+    if args.if_due and read_state(args.out/'feedback.json').get('last_slot') == args.as_of//(3*HOUR):
+        print('Research slot already published')
+    else:
+        cycle(args.market,args.out,args.as_of,args.source_commit,load_approved(args.approved,args.as_of))

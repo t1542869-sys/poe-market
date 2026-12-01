@@ -2,6 +2,7 @@ import gzip
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -141,3 +142,44 @@ class PublicStagingTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stage('analysis', self.root)
                 self.assertFalse(self.git('diff', '--cached', '--name-only'))
+
+    def test_hourly_publication_keeps_raw_revision_and_deduplicates_research_slot(self):
+        hour = 1_800_000_000
+        for realm in ('poe1', 'poe2'):
+            archive = self.root / f'market/{realm}/{hour}.json.gz'
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(gzip.compress(json.dumps(dict(next_change_id=hour + 3600, markets=[
+                dict(league='Synthetic', market_pair=[ITEM, COIN], volume_traded={ITEM: 10, COIN: 20})
+            ])).encode()))
+        self.fixture('market/manifest.json', dict(version=1, realms={
+            realm: dict(first=hour, next=hour + 3600, latest_hour=hour, checked_at=hour + 3601,
+                        last_success_at=hour + 3601, status='ok', last_hour_status='trades')
+            for realm in ('poe1', 'poe2')
+        }))
+        self.assertEqual(stage('market', self.root), 3)
+        self.git('-c', 'user.name=Test', '-c', 'user.email=unit@example.invalid', 'commit', '-qm', 'sources')
+        source = self.git('rev-parse', 'HEAD').decode().strip()
+        now = hour + 3700
+        output = self.root / 'analysis'
+        update(self.root / 'market', self.root / 'market_index', now)
+        cycle(self.root / 'market', output, now, source)
+        index = json.loads((output / 'latest/poe1/index.json').read_text())
+        body = json.loads((self.root / index['events'][0]['path']).read_text())
+        ref = body['source_refs'][0]
+        self.assertEqual(ref['source_commit'], source)
+        self.assertEqual(self.git('show', source + ':' + ref['raw_path']),
+                         (self.root / ref['raw_path']).read_bytes())
+
+        (output / 'private.json').write_text('{}')
+        with self.assertRaisesRegex(ValueError, '白名單'):
+            stage('derived', self.root)
+        self.assertFalse(self.git('diff', '--cached', '--name-only'))
+        (output / 'private.json').unlink()
+        self.assertGreater(stage('derived', self.root), 5)
+        self.git('-c', 'user.name=Test', '-c', 'user.email=unit@example.invalid', 'commit', '-qm', 'reports')
+        result = subprocess.check_output([
+            sys.executable, '-m', 'analysis.pipeline', '--if-due', '--market', str(self.root / 'market'),
+            '--out', str(output), '--source-commit', source, '--as-of', str(now + 3600),
+        ], cwd=Path(__file__).resolve().parent, text=True)
+        self.assertIn('Research slot already published', result)
+        self.assertFalse(self.git('status', '--porcelain'))

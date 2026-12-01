@@ -3,10 +3,11 @@ PoE Analytics v0.2.2 — GitHub Actions 市場資料管線
 雲端只保存 GGG 公開通貨交易所的每小時聚合資料。本機 SQLite、收益、倉庫資料及憑證保存在個人電腦。
 
 GitHub Actions
-- PoE hourly market 在 UTC 每小時第 12 分執行，也可從 Actions 手動執行。收集和存檔只在 main 分支執行。
-- 更新收集器、本機程式或工作流程也會觸發。完成兩套測試後才會收集和存檔。收集失敗時保留成功取得的公開小時及錯誤狀態，並把執行標為失敗。
+- PoE hourly market 是唯一正式發布入口，在 UTC 每小時第 12 分執行。可在 Actions 選此流程手動執行以恢復，發布只用 main。索引和研究各自的工作流程只在 PR 跑測試。
+- 同一執行依序測試、從各代已保存游標補齊公開時段、更新索引，並在新的 UTC 三小時區段更新研究。相同區段重跑時跳過研究。行情與衍生報告分別驗證白名單，透過同一次 fast-forward 推送發布，研究引用固定的行情提交。
+- 採集部分失敗時，保留通過驗證的可用時段與錯誤狀態，把執行標為失敗。索引、研究或白名單驗證失敗時，該次提交保留在執行環境供診斷，下一次從已發布游標重試。
 - 首次驗收須確認 Actions 成功，且 main 上的 market/manifest.json 與 market/poe1、market/poe2 各有至少一份真實小時檔。
-- GitHub 排程可能延誤或跳過，公開儲存庫閒置 60 天可能停用排程。本機每小時約第 15 分同步，錯過雲端更新時可手動再同步。
+- GitHub 排程可能延誤或跳過，公開儲存庫閒置 60 天可能停用排程。正式驗收須查 Actions 的 event=schedule 及 market/manifest.json 的 last_scheduled_execution，手動執行會保留 workflow_dispatch 事件。GitHub 公開狀態與管理設定可由儲存庫管理員另外核對。
 
 資料格式
 - market/manifest.json 為版本 1，每代分別列出起點、下一個待處理小時、最近完整時段、檢查狀態和最後成功時間。時段以 UTC Unix 時間戳記表示。
