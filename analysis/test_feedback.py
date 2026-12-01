@@ -86,3 +86,15 @@ class FeedbackTest(unittest.TestCase):
             self.assertEqual(load_approved(root,NOW),[row])
         self.assertFalse(permitted(dict(row,source_type='listing_estimate'),NOW))
         self.assertIsNone(explain([row],'poe1','L','unknown','偏強','ok')['hypothesis'])
+
+    def test_each_horizon_uses_only_its_own_available_weights(self):
+        from analysis.engine import forecast_range
+        pair=('L','raw/item',C)
+        context=dict(realm='poe1',league='L',quote_id=C)
+        model=dict(id='six',activated_at=NOW,weights={'price':.75,'volume':.25},status='validated')
+        state={key(context,6):model,key(context,12):dict(model,id='future',activated_at=NOW+10)}
+        results=forecast_range(state,'poe1',pair,None,NOW,{'price':1,'volume':-1},{'price_4h':5})
+        self.assertEqual(results['3']['direction'],'盤整')
+        self.assertEqual(results['6']['direction'],'偏強')
+        self.assertEqual(results['6']['weight_id'],'six')
+        self.assertIsNone(results['12']['weight_id'])

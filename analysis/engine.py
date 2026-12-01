@@ -178,7 +178,8 @@ def evaluate(records, series, cutoff, horizon):
     missing = 0
     for row in sorted(records, key=lambda r:r['as_of']):
         target_at = (row['as_of'] // HOUR + horizon - 1) * HOUR
-        if row['as_of'] + horizon * HOUR > cutoff or row['direction'] not in ('偏強','偏弱','盤整'):
+        decision = row.get('forecasts',{}).get(str(horizon),{}).get('direction',row['direction'])
+        if row['as_of'] + horizon * HOUR > cutoff or decision not in ('偏強','偏弱','盤整'):
             continue
         key = (row['realm'],row['league'],row['item_id'],row['quote_id'],target_at)
         target = series.get(key)
@@ -187,7 +188,7 @@ def evaluate(records, series, cutoff, horizon):
             continue
         delta = target['price']/row['price']-1
         actual = '偏強' if delta > .02 else '偏弱' if delta < -.02 else '盤整'
-        accepted.append((row, actual, delta))
+        accepted.append((dict(row,direction=decision), actual, delta))
     return accepted, missing
 
 
@@ -209,6 +210,25 @@ def train_candidate(labels, cutoff, embargo=HOUR, min_samples=30):
         return dict(status='rejected',weights=PRIOR,cutoff=cutoff,samples=len(train))
     return dict(status='validated_candidate',weights={'price':chosen,'volume':1-chosen},
                 cutoff=cutoff,samples=len(train),holdout=len(holdout),rollback=PRIOR)
+
+
+def forecast_range(models, realm, pair, patch, as_of, features, adaptive):
+    league, _, quote = pair
+    decisions = {}
+    for horizon in HORIZONS:
+        key = encode([realm,league,quote,patch or 'unknown',horizon])
+        active = models.get(key)
+        if active and active['activated_at'] > as_of:
+            active = None
+        weights = active['weights'] if active else PRIOR
+        direction = '未知'
+        if features is not None:
+            score = math.fsum(features[name]*weight for name,weight in weights.items())
+            floor = min(.65,max(.15,(adaptive['price_4h'] or 5)/25))
+            direction = '偏強' if score>=floor else '偏弱' if score<=-floor else '盤整'
+        decisions[str(horizon)] = dict(direction=direction,weight_id=active['id'] if active else None,
+            weights=weights,status=active['status'] if active else 'cold_start')
+    return decisions
 
 
 def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=False):
@@ -261,6 +281,7 @@ def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=Fa
                     data,changes,base,liquid,condition,factors,contributions,direction,features,adaptive=obs
                     ident=digest([realm,league,item,quote,as_of,MODEL])[:24]
                     path=f'events/{realm}/{digest(league)[:12]}/{ident}.json'
+                    forecasts=forecast_range(models,realm,pair,patch,as_of,features,adaptive)
                     derived=explain(rows,realm,league,item,direction,condition)
                     edges=linked(evidence_edges(rows,realm,league,as_of))['by_item'].get(item,[])
                     counter=['行情與樣本關聯只可作觀察線索']
@@ -288,7 +309,7 @@ def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=Fa
                                price=data['price'],units={'item':data['units'],'quote':data['quote_units']},
                                changes_pct=changes,volume_baseline=base,baseline_window_hours=24,
                                features=factors,contributions=contributions,priority=priority,direction=direction,
-                               quality=condition,liquidity=liquid,horizons_hours=HORIZONS,
+                               quality=condition,liquidity=liquid,horizons_hours=HORIZONS,forecasts=forecasts,
                                support=derived['evidence'],relationship_edges=edges,counter_evidence=counter,
                                hypothesis=derived['hypothesis'],hypotheses=hypotheses,
                                research_state='有候選，待驗證' if hypotheses else '待研究',

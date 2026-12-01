@@ -37,7 +37,9 @@ def register(state, event):
         state['pending'][ident]=dict(realm=event['realm'],league=event['league'],item_id=event['item_id'],
                                       quote_id=event['quote_id'],as_of=event['as_of'],maturity=maturity,
                                       hour=test_hour,base=event['price'],scope=key(event,horizon),
-                                      patch=event.get('patch'),features=features,model_id=event.get('weight_id'),
+                                      patch=event.get('patch'),features=features,
+                                      model_id=event.get('forecasts',{}).get(str(horizon),{}).get('weight_id',
+                                                                                              event.get('weight_id')),
                                       horizon=horizon,forecast_id=event['id'])
 
 
