@@ -4,16 +4,19 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth
+    from . import market_data, profit, stash_oauth, public_cache
 else:
     import market_data
     import profit
+    import public_cache
     import stash_oauth
 
 ROOT=Path(__file__).resolve().parent
 DB=ROOT/'analytics.sqlite3'
 LOCK=threading.Lock()
 CSRF = secrets.token_urlsafe(32)
+PROFIT_ACTIVE = threading.Event()
+PROFIT_STATE = threading.Lock()
 STATUS={}
 HOUR = market_data.HOUR
 DIRECT_SOURCE = 'GGG Currency Exchange'
@@ -32,17 +35,19 @@ STATUS_LABELS = {
 def db():
     c=sqlite3.connect(DB,timeout=30); c.row_factory=sqlite3.Row
     c.execute('PRAGMA foreign_keys=ON')
+    public_cache.attach(c, DB)
     return c
 
 def init():
     with db() as c:
-        c.executescript('''CREATE TABLE IF NOT EXISTS market(realm TEXT,league TEXT,hour INTEGER,item TEXT,quote TEXT,units REAL,quote_units REAL,price REAL,PRIMARY KEY(realm,league,hour,item,quote));
-        CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,realm TEXT,league TEXT,ts INTEGER,strategy TEXT,minutes REAL,maps INTEGER,loot REAL,cost REAL);
+        if c.execute('PRAGMA user_version').fetchone()[0] == 0:
+            c.executescript(public_cache.LEGACY_SCHEMA)
+        c.executescript('''CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,realm TEXT,league TEXT,ts INTEGER,strategy TEXT,minutes REAL,maps INTEGER,loot REAL,cost REAL);
         CREATE TABLE IF NOT EXISTS builds(realm TEXT,league TEXT,day TEXT,build TEXT,item TEXT,affix TEXT,players INTEGER,sample INTEGER,PRIMARY KEY(realm,league,day,build,item,affix));
-        CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);
-        CREATE INDEX IF NOT EXISTS market_series ON market(realm,league,quote,item,hour);''')
+        CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT);''')
         if 'material' not in [r[1] for r in c.execute('PRAGMA table_info(builds)')]:c.execute("ALTER TABLE builds ADD COLUMN material TEXT DEFAULT ''")
         profit.migrate(c, int(time.time()))
+        public_cache.migrate(c, DB)
         profit.recover(c)
 
 def config(k,default=''):
@@ -187,9 +192,11 @@ def sync_cloud(realm):
             if not first <= end <= boundary:
                 raise ValueError('雲端資料時段超出範圍')
             cursor_key = f'cloud_cursor_{repo}_{realm}'
-            hour = market_data.cursor(int(config(cursor_key, first)))
+            floor = max(first, boundary - int(config('cache_days', public_cache.DEFAULT_DAYS)) * public_cache.DAY)
+            hour = market_data.cursor(int(config(cursor_key, floor)))
             if hour < first:
                 raise market_data.MissingHour('雲端歷史資料缺少尚未同步的時段')
+            hour = max(hour, floor)
             for _ in range(48):
                 if hour >= end:
                     break
@@ -233,6 +240,8 @@ def worker():
         for realm in market_data.REALMS:
             if config('enabled_' + realm) == '1':
                 update(realm)
+        with db() as c:
+            public_cache.prune(c, int(time.time()))
         time.sleep(max(1, (900 - time.time()) % HOUR))
 
 
@@ -282,24 +291,38 @@ def data(realm,league,quote,item):
                 builds=builds, status=feed['status'], market_feed=feed,
                 enabled=config('enabled_'+realm)=='1')
 
+def refresh_profit_activity():
+    with PROFIT_STATE, db() as c:
+        if c.execute("SELECT 1 FROM profit_sessions WHERE state='running'").fetchone():
+            PROFIT_ACTIVE.set()
+        else:
+            PROFIT_ACTIVE.clear()
+
+
 def clock_worker():
     while True:
+        PROFIT_ACTIVE.wait()
         with db() as c, profit.write(c):
             profit.advance(c, int(time.time()))
+        refresh_profit_activity()
         time.sleep(5)
 
 
 def try_automatic():
-    if not STASH.status()['connected']:
-        return
     with db() as c:
         candidate = profit.automatic_candidate(c, int(time.time()))
-    if candidate is None:
+    if candidate is None or not STASH.status()['connected']:
         return
     session, previous = candidate
     realm, league, sid = (session[name] for name in ('realm', 'league', 'id'))
     try:
-        counts = STASH.counts(realm, league, json.loads(session['tabs']), json.loads(session['items']))
+        def still_active():
+            with db() as c:
+                row = profit.session_row(c, sid, realm, league)
+                return row['state'] == 'running' and row['revision'] == session['revision']
+
+        counts = STASH.counts(realm, league, json.loads(session['tabs']),
+                              json.loads(session['items']), still_active)
         values = {item: {'quantity': qty} for item, qty in counts.items()}
         with db() as c:
             key = f'auto-{session["phase"]}-{previous}'
@@ -314,6 +337,7 @@ def try_automatic():
 
 def stash_worker():
     while True:
+        PROFIT_ACTIVE.wait()
         try_automatic()
         time.sleep(10)
 
@@ -412,10 +436,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
                                         query.get('item', [''])[0]), csrf=CSRF))
         try:
+            if url.path == '/storage':
+                with db() as c:
+                    return self.reply(public_cache.usage(c, DB, int(time.time())))
             if url.path == '/profit':
                 with db() as c:
                     c.execute('BEGIN')
-                    result = profit.view(c, realm, league, query.get('history') != ['0'])
+                    before = query.get('before', [None])[0]
+                    cursor = tuple(map(int, before.split(','))) if before else None
+                    if cursor and (len(cursor) != 2 or not all(-(2**63) < v < 2**63 for v in cursor)):
+                        raise ValueError('分頁游標無效')
+                    result = profit.view(c, realm, league, query.get('history') != ['0'], before=cursor,
+                                         before_trade=profit.integer(query.get('before_trade', ['0'])[0]),
+                                         limit=100)
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
                                        stash=STASH.status(), oauth_client=config('stash_client_id')))
             if url.path == '/profit/snapshot':
@@ -437,9 +470,24 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 2_000_000:raise ValueError('資料大小無效')
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
+            if self.path == '/storage':
+                with db() as c, profit.write(c):
+                    days = profit.integer(a['days'], 1, 365)
+                    mib = profit.integer(a['mib'], 16, 4096)
+                    c.executemany('INSERT OR REPLACE INTO config VALUES(?,?)',
+                                  [('cache_days', str(days)), ('cache_mib', str(mib))])
+                    if a.get('clean') is True:
+                        public_cache.prune(c, int(time.time()))
+                if a.get('clean') is True and not PROFIT_ACTIVE.is_set():
+                    with LOCK, PROFIT_STATE, db() as c:
+                        if not PROFIT_ACTIVE.is_set():
+                            c.execute('VACUUM public_market')
+                return self.reply({'ok': True})
             if self.path.startswith('/profit/'):
                 action = self.path.removeprefix('/profit/')
                 result = profit_action(action, realm, league, a)
+                if action in ('start', 'pause', 'resume', 'end') or action == 'snapshot' and a.get('finish'):
+                    refresh_profit_activity()
                 if action == 'oauth_begin':
                     save('stash_client_id', a['client_id'])
                 return self.reply(dict(result, ok=True))

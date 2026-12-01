@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 import app
 import profit
+import public_cache
 import stash_oauth
 class Tests(unittest.TestCase):
     def test_data(self):
@@ -236,6 +237,67 @@ class ProfitTests(unittest.TestCase):
         ]))
         after = self.summary(sid, finish)
         self.assertEqual([after[k] for k in ('quantity', 'change', 'asset', 'external', 'net')], [200, 240, 440, 200, 0])
+
+    def test_profit_poll_only_fetches_stash_for_active_due_session(self):
+        calls = []
+        adapter = SimpleNamespace(
+            status=lambda: {'connected': True}, blocked_until=lambda: 0,
+            counts=lambda *args: (calls.append(args) or {'loot': 2}),
+        )
+        with patch.object(app, 'STASH', adapter), patch.object(app.time, 'time', side_effect=lambda: self.now):
+            app.try_automatic()
+            self.assertEqual(calls, [])
+            sid = self.start(items='loot | Known Orb', tabs=['aaaaaaaaaa'])
+            app.try_automatic()
+            self.assertEqual(len(calls), 1)
+            profit.transition(self.db, 'poe1', 'League', sid, 'pause', self.now)
+            self.now += 3600
+            app.try_automatic()
+            self.assertEqual(len(calls), 1)
+            profit.transition(self.db, 'poe1', 'League', sid, 'resume', self.now)
+            app.try_automatic()
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(profit.detail(self.db, 'poe1', 'League', sid,
+                                         profit.preceding(self.db, sid)['id'])['baseline'])
+            profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now)
+            app.try_automatic()
+            self.assertEqual(len(calls), 2)
+
+    def test_paged_history_has_no_duplicates_and_keeps_tail(self):
+        sid = self.start()
+        self.snap(sid, 'a', {'loot': 1}, {'loot': 1})
+        for step in range(1, 5):
+            self.tick(5)
+            self.snap(sid, str(step), {'loot': step}, {'loot': 1})
+        self.tick(15)
+        profit.transition(self.db, 'poe1', 'League', sid, 'end', self.now, discard=True)
+        before, rows = None, []
+        while True:
+            page = profit.view(self.db, 'poe1', 'League', before=before, limit=2)
+            rows.extend(page['history'])
+            before = page['next_history']
+            if before is None:
+                break
+        self.assertEqual(rows, profit.view(self.db, 'poe1', 'League')['history'])
+        self.assertEqual(sum(row['seconds'] for row in rows), 35)
+
+    def test_public_cache_cleanup_preserves_private_price_and_runs(self):
+        when = self.now - 2 * 3600
+        self.put_price('loot', CHAOS, 50, when, self.now)
+        sid = self.start()
+        snap = self.snap(sid, 'start', {'loot': 10})
+        price_before = profit.detail(self.db, 'poe1', 'League', sid, snap)['items']['loot']['price']
+        with self.db:
+            self.db.execute("INSERT INTO runs VALUES(1,'poe1','League',0,'kept',1,1,3,2)")
+        self.assertFalse(public_cache.has_legacy(self.db))
+        self.assertTrue(public_cache.path_for(app.DB).is_file())
+        with self.db:
+            public_cache.prune(self.db, self.now + 8 * public_cache.DAY)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM market').fetchone()[0], 0)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM runs').fetchone()[0], 1)
+        self.assertEqual(profit.detail(self.db, 'poe1', 'League', sid, snap)['items']['loot']['price'], price_before)
+        self.assertEqual(public_cache.usage(self.db, app.DB, self.now)['days'], 7)
+        self.assertEqual(public_cache.usage(self.db, app.DB, self.now)['mib'], 256)
 
     def test_finish_saves_last_ten_minutes_atomically(self):
         sid = self.start()

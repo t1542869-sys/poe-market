@@ -592,46 +592,67 @@ def active_session(db, realm, league):
     return session, unsaved_interval(row, last)
 
 
-def view(db, realm, league, include_history=True):
+def view(db, realm, league, include_history=True, before=None, before_trade=None, limit=None):
     session, pending = active_session(db, realm, league)
     if not include_history:
         return dict(session=session, pending=pending)
-    history = []
+    before = before or (2**63 - 1, 2**63 - 1)
+    max_rows = limit + 1 if limit is not None else -1
     rows = db.execute("""
-        SELECT p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,p.phase,
-               s.strategy,s.scope,s.quote,s.items,s.tabs
-        FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
-        WHERE s.realm=? AND s.league=? ORDER BY p.session_id,p.id
-    """, (realm, league))
-    last = {}
+        WITH records AS (
+            SELECT p.id AS sort_id,p.id,p.session_id,p.ts,p.elapsed,p.maps,p.complete,p.source,p.valuation,p.phase,
+                   s.strategy,s.scope,s.quote,s.items,s.tabs,
+                   p.elapsed-COALESCE((SELECT prior.elapsed FROM profit_snapshots prior WHERE prior.session_id=s.id
+                                      AND prior.id<p.id ORDER BY prior.id DESC LIMIT 1),0) AS seconds
+            FROM profit_snapshots p JOIN profit_sessions s ON p.session_id=s.id
+            WHERE s.realm=? AND s.league=? AND (p.ts,p.id)<(?,?)
+            UNION ALL
+            SELECT -s.id,NULL,s.id,COALESCE(s.stopped_at,s.ended_at,s.created_at),
+                   s.elapsed,0,NULL,'unsaved',NULL,s.phase,s.strategy,s.scope,s.quote,s.items,s.tabs,
+                   s.elapsed-COALESCE(p.elapsed,0)
+            FROM profit_sessions s LEFT JOIN profit_snapshots p ON p.id=(
+                SELECT last.id FROM profit_snapshots last WHERE last.session_id=s.id ORDER BY last.id DESC LIMIT 1)
+            WHERE s.realm=? AND s.league=? AND s.state='ended' AND (p.id IS NULL OR s.elapsed>p.elapsed)
+              AND (COALESCE(s.stopped_at,s.ended_at,s.created_at),-s.id)<(?,?)
+        )
+        SELECT * FROM records ORDER BY ts DESC, sort_id DESC LIMIT ?
+    """, (realm, league, *before, realm, league, *before, max_rows)).fetchall()
+    more_history = limit is not None and len(rows) > limit
+    if more_history:
+        rows = rows[:-1]
+    history = []
     for row in rows:
         record = dict(row)
-        valuation = json.loads(record['valuation'])
-        # The per-item prices and contributions are loaded only for a selected snapshot.
-        record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
-                               'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
+        if row['valuation'] is None:
+            state = 'discarded' if row['seconds'] < row['elapsed'] else 'unbaselined'
+            # A baseline at elapsed=0 and a never-captured session have equal elapsed.
+            if row['id'] is None and preceding(db, row['session_id']) is not None:
+                state = 'discarded'
+            record['valuation'] = dict(state=state, net=None)
+        else:
+            valuation = json.loads(row['valuation'])
+            record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
+                                   'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
         record['scope_key'] = scope_key(record)
         del record['items'], record['tabs']
-        sid = record['session_id']
-        previous = last.get(sid)
-        record['seconds'] = record['elapsed'] - (previous['elapsed'] if previous else 0)
-        last[sid] = record
         history.append(record)
-    for ended in db.execute("""
-        SELECT * FROM profit_sessions WHERE realm=? AND league=? AND state='ended'
-    """, (realm, league)):
-        tail = unsaved_interval(ended, last.get(ended['id']))
-        if tail:
-            history.append(tail)
+    trade_rows = db.execute("""
+        SELECT * FROM profit_trades WHERE realm=? AND league=? AND id<?
+        ORDER BY id DESC LIMIT ?
+    """, (realm, league, before_trade or 2**63 - 1, max_rows)).fetchall()
+    more_trades = limit is not None and len(trade_rows) > limit
+    if more_trades:
+        trade_rows = trade_rows[:-1]
     trades = []
-    for row in db.execute('SELECT * FROM profit_trades WHERE realm=? AND league=? ORDER BY id DESC', (realm, league)):
+    for row in trade_rows:
         trade_row = dict(row)
         trade_row['realized'] = (row['settlement'] - row['basis'] - row['fees']
                                  if row['kind'] == 'sale' and row['basis'] is not None else None)
         del trade_row['request_id']
         trades.append(trade_row)
-    history.sort(key=lambda record: (record['ts'], record['id'] or 0), reverse=True)
-    return dict(session=session, pending=pending, history=history, trades=trades)
+    return dict(session=session, pending=pending, history=history, trades=trades,
+                next_history=[rows[-1]['ts'], rows[-1]['sort_id']] if more_history else None,
+                next_trade=trade_rows[-1]['id'] if more_trades else None)
 
 
 def detail(db, realm, league, sid, snapshot_id):

@@ -196,7 +196,7 @@ class StashOAuth:
                     tabs[f'{tab_id}/{child_id}'] = f'{tab.get("name", tab_id)} / {child.get("name", child_id)}'
             return [{'id': path, 'name': name} for path, name in tabs.items()]
 
-    def counts(self, realm, league, paths, matches):
+    def counts(self, realm, league, paths, matches, still_active=lambda: True):
         if not paths or not matches or not all(matches.values()) or len(set(matches.values())) != len(matches):
             raise StashError('請設定可識別的道具及選定的倉庫頁')
         if len(set(paths)) != len(paths):
@@ -207,6 +207,8 @@ class StashOAuth:
         seen = set()
         with self.lock:
             for path in paths:
+                if not still_active():
+                    raise StashError('場次已停止，取消其餘倉庫請求')
                 parts = path.split('/')
                 if len(parts) > 2 or not all(TAB_ID.fullmatch(part) for part in parts):
                     raise StashError('倉庫頁識別碼格式有誤')

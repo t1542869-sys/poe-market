@@ -66,9 +66,10 @@
   }
 
   let loadedReports = '';
-  let lastReportsAt = 0;
+  const visible = () => $('profit').open && !document.hidden;
+  let clockFetched = 0;
   async function refresh(full = true) {
-    if (Date.now() - lastReportsAt >= 60000) full = true;
+    if (!visible()) return;
     const version = ++state.version;
     try {
       const data = await fetchJson('/profit?' + question(full ? {} : {history: 0}));
@@ -77,7 +78,18 @@
           [state.data?.session?.id, state.data?.session?.last_snapshot_id].join('/')) {
         return refresh();
       }
-      if (full) lastReportsAt = Date.now();
+      clockFetched = Date.now();
+      if (full && state.data) {
+        for (const key of ['history', 'trades']) {
+          const ids = new Set(data[key].map(record => record.id ?? 'tail-' + record.session_id));
+          const older = state.data[key].filter(record => !ids.has(record.id ?? 'tail-' + record.session_id));
+          if (older.length && state.data[key].length > 100) {
+            data[key].push(...older);
+            const cursor = key === 'history' ? 'next_history' : 'next_trade';
+            data[cursor] = state.data[cursor];
+          }
+        }
+      }
       state.data = {...state.data, ...data};
       renderSession();
       const reportVersion = JSON.stringify([data.timezone, state.data.history, state.data.trades, data.pending]);
@@ -168,10 +180,11 @@
     renderFinishOptions();
     const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     const wait = !running ? '已暫停' : !session.has_baseline ? '尚待建立期初快照' :
-      session.remaining ? '距下次快照 ' + clock(session.remaining) :
+      session.remaining ? '距下次快照 ' + clock(Math.max(0, session.remaining - Math.min(15, Math.floor((Date.now() - clockFetched) / 1000)))) :
         auto && oauth.connected ? '自動快照待處理' : '時間到，請儲存快照';
     const note = session.status || (auto && !oauth.connected ? '倉庫未授權，可繼續手動記錄' : '');
-    $('pClock').textContent = ['有效時間 ' + clock(session.elapsed), wait, note].filter(Boolean).join(' ｜ ');
+    const delta = running ? Math.min(15, Math.floor(Math.max(0, Date.now() - clockFetched) / 1000)) : 0;
+    $('pClock').textContent = ['有效時間 ' + clock(session.elapsed + delta), wait, note].filter(Boolean).join(' ｜ ');
     if (running && session.has_baseline && !session.remaining && (!auto || !oauth.connected || note)) {
       const marker = `poe-profit-reminder-${session.id}-${session.last_snapshot_id}`;
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted'
@@ -238,6 +251,10 @@
     const heads = ['淨收益', '已核對每小時', '已核對每場', '總有效分鐘', '已核對分鐘', '未知分鐘',
       '時間覆蓋率', '已核對場數', '已核對區間'];
     const partial = totals.known < totals.seconds;
+    show('pOlder', !!state.data.next_history);
+    show('pOlderTrades', !!state.data.next_trade);
+    $('pPageNote').textContent = state.data.next_history
+      ? '報表依目前載入的歷史計算，可載入較早的快照。' : '';
     $('pCoverage').textContent = [
       '總有效時間 ' + duration(totals.seconds) + ' 分鐘',
       '已核對 ' + duration(totals.known) + ' 分鐘',
@@ -458,10 +475,57 @@
     message('交易已保存');
     await refresh();
   });
+  async function older(kind) {
+    const marker = kind === 'history' ? 'next_history' : 'next_trade';
+    const cursor = state.data[marker];
+    if (!cursor) return;
+    const scope = question().toString();
+    const params = kind === 'history' ? {before: cursor.join(',')} : {before_trade: cursor};
+    const data = await fetchJson('/profit?' + question(params));
+    if (scope !== question().toString()) return;
+    const ids = new Set(state.data[kind].map(record => record.id ?? 'tail-' + record.session_id));
+    state.data[kind].push(...data[kind].filter(record => !ids.has(record.id ?? 'tail-' + record.session_id)));
+    state.data[marker] = data[marker];
+    renderReports();
+  }
+  bind('pOlder', () => older('history'));
+  bind('pOlderTrades', () => older('trades'));
+  $('profit').addEventListener('toggle', () => { if (visible()) refresh(); });
+  document.addEventListener('visibilitychange', () => { if (visible()) refresh(); });
+
+  async function storage() {
+    const data = await fetchJson('/storage');
+    const mib = size => fmt(size / 1048576) + ' MiB';
+    $('storageUsage').textContent = [
+      '公開快取 ' + mib(data.public_bytes), '私人資料庫 ' + mib(data.private_bytes),
+      '可回收 ' + mib(data.public_free_bytes), '到期列數 ' + data.expired_rows,
+      '遷移備份 ' + mib(data.backup_bytes),
+      data.oldest == null ? '暫無公開行情' : '本機時段 ' + timeAt(data.oldest) + ' ～ ' + timeAt(data.latest),
+    ].join(' ｜ ');
+    $('cacheDays').value = data.days;
+    $('cacheMib').value = data.mib;
+  }
+  $('storage').addEventListener('toggle', () => { if ($('storage').open) storage().catch(console.error); });
+  for (const [id, clean] of [['cacheSave', false], ['cacheClean', true]]) {
+    bind(id, async () => {
+      try {
+        await fetchJson('/storage', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': d.csrf},
+          body: JSON.stringify({realm: d.realm, days: $('cacheDays').value, mib: $('cacheMib').value, clean})});
+        await storage();
+      } catch (error) {
+        $('storageUsage').textContent = error.message;
+      }
+    });
+  }
   $('pReportCoin').onchange = () => {
     show('pDetail', false);
     renderReports();
   };
   if (d.realm) window.loadProfit(d.realm, d.league);
-  setInterval(() => { if (state.realm && state.data) refresh(false); }, 5000);
+  setInterval(() => {
+    if (visible() && state.data?.session?.state === 'running') refresh(false);
+  }, 15000);
+  setInterval(() => {
+    if (visible() && state.data?.session?.state === 'running') renderSession();
+  }, 1000);
 })();
