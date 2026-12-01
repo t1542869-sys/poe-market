@@ -1,5 +1,8 @@
 <!doctype html>
-<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-Hant"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0ob/PhWFjDoUnrqmE80VW+NQ3CBkaToGuwqKdXsof14='; style-src 'sha256-lwAsJ3kLKX3XmviyDFpMx4Ir3QcWQuI2HTXID4i7utE='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PoE 通貨交易所觀察</title>
 <style>body{font:15px system-ui;background:#111a1d;color:#e8eeed;margin:0 auto;padding:24px;max-width:1350px}input,select,button{font:inherit;margin:4px;padding:7px}table{border-collapse:collapse;width:100%}td,th{padding:7px;border-bottom:1px solid #455;text-align:left}.scroll{overflow:auto}.fields{display:flex;flex-wrap:wrap;gap:10px}svg{display:block;max-width:700px;width:100%;height:140px}.muted{color:#abc}</style>
 <h1>通貨交易所觀察</h1>
@@ -93,7 +96,10 @@ el('hours').onchange=async()=>{
   let decoded=0;
   const parsed=[];
   for(const file of files){
-   if(!file.name.endsWith('.gz')){decoded+=file.size;parsed.push(JSON.parse(await file.text()));continue;}
+   if(!file.name.endsWith('.gz')){
+    decoded+=file.size;if(decoded>32e6)throw Error('解碼後的索引超過 32 MB');
+    parsed.push(JSON.parse(await file.text()));continue;
+   }
    const reader=file.stream().pipeThrough(new DecompressionStream('gzip')).getReader(), chunks=[];
    try {
     for(;;){
@@ -113,7 +119,9 @@ for(const id of ['league','coin','category','search','only'])el(id).oninput=()=>
 el('prev').onclick=()=>{page--;rows()};el('next').onclick=()=>{page++;rows()};
 el('estimate').onchange=async()=>{
  try{
-  const data=JSON.parse(await el('estimate').files[0].text());
+  const file=el('estimate').files[0];
+  if(!file||file.size>8e6)throw Error('估價檔超過 8 MB 或未選擇');
+  const data=JSON.parse(await file.text());
   if(!Array.isArray(data.rows)||data.rows.some(r=>r.source_type!=='listing_estimate'))throw Error('估價來源類型錯誤');
   el('estimatemeta').textContent=[...data.scope,data.status,date(data.checked_at),'真實成交量未知'].join(' ｜ ');
   table('estimates',['品項','變體','Chaos 估價','Divine 估價','參考幣估價','掛單數','觀測'],data.rows.slice(0,100).map(r=>

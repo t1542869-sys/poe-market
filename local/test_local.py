@@ -585,10 +585,10 @@ class ProfitTests(unittest.TestCase):
     def test_automatic_failure_creates_no_snapshot(self):
         sid = self.start(tabs=['aaaaaaaaaa'], items='loot | Known Orb')
         adapter = SimpleNamespace(
-            status=lambda: {'connected': True}, blocked_until=lambda: self.now + 120,
+            connected_epoch=lambda: 1, blocked_until=lambda: self.now + 120, lock=threading.RLock(),
         )
 
-        def offline(*_):
+        def offline(*args, **kwargs):
             raise stash_oauth.StashError('一個頁面讀取失敗')
 
         adapter.counts = offline
@@ -597,7 +597,7 @@ class ProfitTests(unittest.TestCase):
             self.assertEqual(profit.view(self.db, 'poe1', 'League')['history'], [])
             self.assertEqual(profit.session_row(self.db, sid, 'poe1', 'League')['retry_at'], NOW + 120)
             self.tick(120)
-            adapter.counts = lambda *_: {'loot': 0}
+            adapter.counts = lambda *args, **kwargs: {'loot': 0}
             app.try_automatic()
         history = profit.view(self.db, 'poe1', 'League')['history']
         self.assertEqual(len(history), 1)
