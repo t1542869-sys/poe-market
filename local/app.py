@@ -18,6 +18,7 @@ CSRF = secrets.token_urlsafe(32)
 PROFIT_ACTIVE = threading.Event()
 PROFIT_STATE = threading.Lock()
 STATUS={}
+GITHUB_MANIFESTS = {}
 HOUR = market_data.HOUR
 DIRECT_SOURCE = 'GGG Currency Exchange'
 STATUS_LABELS = {
@@ -159,12 +160,20 @@ def fetch(realm):
 
 def github_json(repo, path, compressed=False):
     url = f'https://raw.githubusercontent.com/{repo}/main/{path}'
-    req = urllib.request.Request(url, headers={
-        'User-Agent': market_data.USER_AGENT, 'Cache-Control': 'no-cache',
-    })
+    headers = {'User-Agent': market_data.USER_AGENT}
+    cached = GITHUB_MANIFESTS.get(repo) if path == 'market/manifest.json' else None
+    if cached:
+        headers['If-None-Match'] = cached[0]
+    req = urllib.request.Request(url, headers=headers)
     limit = 32_000_000
-    with urllib.request.urlopen(req, timeout=35) as response:
-        raw = response.read(limit + 1)
+    try:
+        with urllib.request.urlopen(req, timeout=35) as response:
+            raw = response.read(limit + 1)
+            etag = response.headers.get('ETag')
+    except urllib.error.HTTPError as error:
+        if error.code == 304 and cached:
+            return cached[1]
+        raise
     if len(raw) > limit:
         raise ValueError('雲端檔案超出大小限制')
     if compressed:
@@ -172,7 +181,12 @@ def github_json(repo, path, compressed=False):
             raw = file.read(limit + 1)
         if len(raw) > limit:
             raise ValueError('解壓縮後的雲端檔案超出大小限制')
-    return json.loads(raw)
+    data = json.loads(raw)
+    if path == 'market/manifest.json' and etag:
+        if len(GITHUB_MANIFESTS) >= 4 and repo not in GITHUB_MANIFESTS:
+            GITHUB_MANIFESTS.pop(next(iter(GITHUB_MANIFESTS)))
+        GITHUB_MANIFESTS[repo] = (etag, data)
+    return data
 
 
 def sync_cloud(realm):
@@ -250,7 +264,7 @@ def nonneg(x):
     if not math.isfinite(x) or x<0:raise ValueError('請輸入有限的非負數')
     return x
 
-def data(realm,league,quote,item):
+def data(realm,league,quote,item,include_history=True):
     with db() as c:
         leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? UNION SELECT league FROM profit_sessions WHERE realm=? UNION SELECT league FROM profit_trades WHERE realm=? ORDER BY league',(realm,realm,realm,realm,realm))]
         if not league and leagues:league=leagues[0]
@@ -269,8 +283,8 @@ def data(realm,league,quote,item):
                 market.append(a)
             if (not item or item not in [r['item'] for r in market]) and market:item=market[0]['item']
             hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
-        runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)]
-        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)]
+        runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)] if include_history else []
+        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history else []
     for b in builds:
         prev=next((x for x in builds if x['day']<b['day'] and all(x[k]==b[k] for k in ('build','item','affix','material'))),None)
         b['delta_pp']=100*(b['players']/b['sample']-prev['players']/prev['sample']) if prev else None
@@ -434,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'error': '遊戲代號無效'}, 400)
         if url.path == '/data':
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
-                                        query.get('item', [''])[0]), csrf=CSRF))
+                                        query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
         try:
             if url.path == '/storage':
                 with db() as c:
