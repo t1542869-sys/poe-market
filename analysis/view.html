@@ -1,0 +1,47 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PoE 供需研究報告</title><style>body{max-width:1060px;margin:24px auto;padding:0 16px;font:15px system-ui;background:#151e22;color:#e8eded}button,input{font:inherit;padding:6px;margin:4px}li{margin:8px 0}a{color:#9de2d0}pre{white-space:pre-wrap;background:#26343a;padding:12px}label{display:block}</style>
+<h1>PoE 供需研究報告</h1>
+<label>載入 analysis 資料夾 <input type="file" id="folder" webkitdirectory multiple></label>
+<p id="status" role="status"></p><div id="indexes"></div>
+<section id="current" hidden><h2 id="headline"></h2><p id="facts"></p><p id="limits"></p><ul id="observations"></ul><div id="references"></div></section>
+<script>
+const el=id=>document.getElementById(id),make=(node,text)=>Object.assign(document.createElement(node),{textContent:text});
+const utc=n=>n==null?'未知':new Date(n*1000).toISOString(), vals=n=>n??'未知';
+const states={ok:'可用',stale:'過期',insufficient_history:'歷史樣本不足',low_liquidity:'低量',missing_features:'資料缺口',source_not_ok:'來源異常'};
+let paths=new Map();
+async function read(path){
+ const f=paths.get(path);
+ if(!f||f.size>128000)throw Error('找不到小型索引或事件檔 '+path);
+ return JSON.parse(await f.text());
+}
+async function detail(path){
+ const row=await read(path);el('current').hidden=false;
+ el('headline').textContent=row.item_id;
+ el('facts').textContent=[row.realm,row.league,utc(row.observed_at),'GGG 真實成交','Chaos 加權均價 '+vals(row.price),
+ '道具量 '+row.units.item,'計價側量 '+row.units.quote,'研究優先度 '+vals(row.priority)].join(' ｜ ');
+ el('limits').textContent=['品質 '+(states[row.quality]||row.quality),row.direction,'原因 '+(row.hypothesis??'未知，待研究'),
+ '模型 '+row.model_version,'權重 '+row.weight_state,'可執行價差 '+vals(row.liquidity.executable_spread)].join(' ｜ ');
+ el('observations').replaceChildren(...[...row.observations_next,...row.counter_evidence].map(x=>make('li',x)));
+ const nodes=[];
+ for(const ref of row.source_refs){
+  const note=make('p','資料來源 '+ref.raw_path+' ｜ '+utc(ref.observed_at));
+  if(/^[0-9a-f]{7,40}$/.test(ref.source_commit)){const a=make('a','查看固定版本');
+   a.href='https://github.com/t1542869-sys/poe-market/blob/'+ref.source_commit+'/'+ref.raw_path;note.append(' ',a);}
+  nodes.push(note);
+ }
+ el('references').replaceChildren(...nodes);
+}
+el('folder').onchange=async()=>{
+ try{
+  paths=new Map([...el('folder').files].map(f=>[f.webkitRelativePath.replace(/^.*?analysis\//,'analysis/'),f]));
+  const manifest=await read('analysis/manifest.json');if(manifest.schema_version!==1)throw Error('版本不相容');
+  el('status').textContent='分析時間 '+utc(manifest.as_of)+' ｜ AI API 停用';
+  const indexes=el('indexes');indexes.replaceChildren();
+  for(const index of Object.values(manifest.indexes)){
+   const data=await read(index),heading=make('h2',data.realm+' ｜ '+data.health.status);indexes.append(heading);
+   for(const entry of data.events){const button=make('button',entry.league+' ／ '+entry.item_id.split('/').pop());
+    button.onclick=()=>detail(entry.path).catch(e=>el('status').textContent=e.message);indexes.append(button);}
+  }
+ }catch(e){el('status').textContent=e.message}
+};
+</script></html>
