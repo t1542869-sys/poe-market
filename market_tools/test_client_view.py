@@ -4,11 +4,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from local import app, profit
+from local import app
 from market_tools import client_view
 
 NOW = 1_800_000_000
-C, D = profit.COINS['C'], profit.COINS['D']
+C, D = app.market_data.COINS['C'], app.market_data.COINS['D']
 ITEM = 'Metadata/Items/Currency/CurrencyAddModToRare'
 
 

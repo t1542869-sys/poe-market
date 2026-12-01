@@ -89,6 +89,14 @@ class IntegrationTest(unittest.TestCase):
             data = dashboard.load(db, 'market', 'poe1', 'L', params, now=boundary+120)
             self.assertEqual([row['item_id'] for row in data['watch_rows']], ['raw/item'])
             self.assertEqual(data['rows'], data['watch_rows'])
+            summary = dashboard.load(db, 'market', 'poe1', 'L', {'summary':'1', 'watch':'["raw/item"]'},
+                                     now=boundary+120)
+            self.assertEqual(summary['watch_rows'], data['watch_rows'])
+            self.assertTrue(all(row['state']=='trades' and row['changes']['4'] is not None
+                                for row in summary['movers']))
+            self.assertNotIn('items', summary)
+            filtered = dashboard.load(db, 'market', 'poe1', 'L', {'trade_state':'converted'}, now=boundary+120)
+            self.assertTrue(all(row['state']=='converted' for row in filtered['rows']))
             with self.assertRaises(ValueError):
                 dashboard.load(db, 'market', 'poe1', 'L', {'watch':'[{}]'}, now=boundary+120)
             with patch.object(dashboard, 'fetcher', side_effect=AssertionError('health fetched upstream')):

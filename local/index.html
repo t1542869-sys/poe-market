@@ -11,6 +11,7 @@
 <section><label>遊戲 <select id="realm"><option value="poe1">PoE 1 國際服 PC</option><option value="poe2">PoE 2 國際服</option></select></label><label>聯盟 <input id="league" list="leagues" placeholder="輸入聯盟名稱"></label><datalist id="leagues"></datalist><button id="apply">切換</button> <span id="msg" class="warn"></span></section>
 <div data-page="overview">
   <section><h2>總覽</h2>
+    <h3>市場異動</h3><div id="overviewMarket"></div><a href="#market">查看市場行情</a>
     <h3>自選異動</h3><div id="overviewWatch"></div><a href="#watch">查看自選清單</a>
     <h3>高流動性套利摘要</h3><p id="overviewArbitrage"></p><a href="#arbitrage">查看套利機會</a>
   </section>
@@ -21,7 +22,9 @@
     <a href="#watch">自選清單</a>
     <div id="marketModules"></div>
     <div id="exchangeRates" hidden>
+      <label>搜尋支付通貨 <input id="rateFromSearch" type="search" placeholder="繁中或英文"></label>
       <label>支付通貨 <select id="rateFrom"></select></label>
+      <label>搜尋取得通貨 <input id="rateToSearch" type="search" placeholder="繁中或英文"></label>
       <label>取得通貨 <select id="rateTo"></select></label>
       <p id="rateStatus" role="status"></p>
       <p>資料為 GGG 每小時直接成交均價。雙向匯率互為倒數，兩側成交量來自同一交易對。</p>
@@ -33,6 +36,7 @@
 <div data-page="arbitrage" hidden>
   <section><h2>套利分析</h2>
     <div id="exchangeArbitrage">
+      <label>搜尋起始通貨 <input id="arbStartSearch" type="search" placeholder="繁中或英文"></label>
       <label>起始通貨 <select id="arbStart"><option value="">混沌石與神聖石</option></select></label>
       <label>投入數量 <input id="arbAmount" type="number" min="1" max="1000000000" step="1" value="1"></label>
       <label>最低理論收益率 <select id="arbReturn">
@@ -123,6 +127,10 @@
     <label>計價 <select id="moduleCoin"><option>C</option><option>D</option></select></label>
     <label>搜尋道具 <input id="moduleSearch" type="search" placeholder="繁體中文或英文"></label>
     <label>道具分類 <select id="moduleCategory"><option value="">全部</option></select></label>
+    <label>資料口徑 <select id="moduleTradeState">
+      <option value="">全部</option><option value="trades">直接成交</option><option value="converted">同小時折算</option>
+      <option value="zero_trades">確認零成交</option>
+    </select></label>
     <label>排序 <select id="moduleSort"><option value="amount">成交總額</option><option value="volume">成交量</option><option value="relative">相對成交量</option><option value="price">均價</option><option value="name">英文名稱</option></select></label>
     <label>歷史整點（UTC） <input id="moduleHour" type="datetime-local" step="3600"></label>
     <input type="checkbox" id="moduleOnlyWatch" hidden>

@@ -2,7 +2,7 @@
 (() => {
   const hour = 3600;
   const routes = ['overview', 'rates', 'arbitrage'];
-  let route, realm, league, contextKey, result, path, revision = 0;
+  let route, realm, league, contextKey, rates, result, path, revision = 0;
   const label = id => ItemNames.label(realm, id);
   const value = id => $(id).value;
   const utc = seconds => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -12,14 +12,22 @@
   const order = ids => [...ids].sort((a, b) => label(a).localeCompare(label(b), 'zh-Hant'));
   const clearManualResult = () => { $('arbManualResult').textContent = ''; };
 
+  function namedOptions(id, ids, selected, blank) {
+    const query = value(id + 'Search').trim();
+    const matches = query ? ItemNames.search(realm, ids, query) : order(ids);
+    const choices = selected && !matches.includes(selected) ? [selected, ...matches] : matches;
+    options($(id), blank ? ['', ...choices] : choices, selected, key => key ? label(key) : blank);
+  }
+
   function rateRows(data) {
+    rates = data;
     const latest = data.history.at(-1);
     $('rateStatus').textContent = (data.status === 'stale' ? '上次快取 ｜ ' : '') +
       utc(data.hour) + (!data.target ? ' ｜ 此聯盟沒有直接成交交易對' :
         latest?.hour !== data.hour ? ' ｜ 此交易對於該時段無資料' :
           latest.rate == null ? ' ｜ 此交易對於該時段零成交' : ' ｜ 顯示該時段直接成交均價');
-    options($('rateFrom'), order(data.items), data.source, label);
-    options($('rateTo'), order(data.targets), data.target, label);
+    namedOptions('rateFrom', data.items, data.source);
+    namedOptions('rateTo', data.targets, data.target);
     const source = data.source ? label(data.source) : '支付通貨';
     const target = data.target ? label(data.target) : '取得通貨';
     table('rateHistory', ['時間', target + '／' + source, source + '／' + target, source + ' 成交量', target + ' 成交量'],
@@ -178,7 +186,7 @@
       } else {
         result = data;
         status.textContent += ' ｜ 顯示前 ' + data.rows.length + ' 筆';
-        options($('arbStart'), ['', ...order(data.items)], value('arbStart'), id => id ? label(id) : '混沌石與神聖石');
+        namedOptions('arbStart', data.items, value('arbStart'), '混沌石與神聖石');
         arbitrationRows();
         if (Number(value('arbAmount')) !== data.amount) markAmountPending();
         $('arbManual').hidden = true;
@@ -188,6 +196,15 @@
     }
   }
 
+  $('rateFromSearch').oninput = () => {
+    if (rates) namedOptions('rateFrom', rates.items, value('rateFrom'));
+  };
+  $('rateToSearch').oninput = () => {
+    if (rates) namedOptions('rateTo', rates.targets, value('rateTo'));
+  };
+  $('arbStartSearch').oninput = () => {
+    if (result) namedOptions('arbStart', result.items, value('arbStart'), '混沌石與神聖石');
+  };
   $('rateFrom').onchange = $('rateTo').onchange = refresh;
   $('arbStart').onchange = $('arbSort').onchange = $('arbLimit').onchange = $('arbFilter').onclick = refresh;
   for (const id of ['arbReturn', 'arbMultiple']) {
@@ -219,9 +236,9 @@
     contextKey = key;
     if (realm !== game || league !== season) {
       for (const id of ['rateFrom', 'rateTo', 'rateChart', 'rateHistory', 'arbResults']) $(id).replaceChildren();
-      $('arbStart').value = '';
+      for (const id of ['rateFromSearch', 'rateToSearch', 'arbStartSearch', 'arbStart']) $(id).value = '';
       $('arbManual').hidden = true;
-      result = null;
+      rates = result = null;
     }
     realm = game;
     league = season;

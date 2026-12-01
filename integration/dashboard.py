@@ -108,17 +108,25 @@ def load(db, name, realm, league, query, repo=None, now=None):
         if (not isinstance(watch, list) or len(watch)>30
                 or any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in watch)):
             raise ValueError('自選資料格式不符')
+        metrics = [row for row in book['metrics'] if row['quote']==coin]
+        watched = set(watch)
+        changes = [row for row in metrics if row['item_id'] in watched]
+        if query.get('summary') == '1':
+            direct = [row for row in metrics if row['state'] == 'trades' and row['changes']['4'] is not None]
+            direct.sort(key=lambda row: (-abs(row['changes']['4']), row['item_id']))
+            return dict(status=archive_state, observed_at=hour, movers=direct[:3], watch_rows=changes)
         try:
             names = item_catalog.names(realm, root)
         except (OSError, ValueError):
             names = item_catalog.builtin(realm)
-        metrics = [row for row in book['metrics'] if row['quote']==coin]
-        watched = set(watch)
-        changes = [row for row in metrics if row['item_id'] in watched]
         search = query.get('search','')[:100]
         category = query.get('category','')
+        trade_state = query.get('trade_state', '')
+        if trade_state not in ('', 'trades', 'converted', 'zero_trades'):
+            raise ValueError('未知的行情口徑')
         rows = [row for row in metrics if item_catalog.matches(names,row['item_id'],search)
                 and (not category or row['category']==category)
+                and (not trade_state or row['state'] == trade_state)
                 and (query.get('only_watch') != '1' or row['item_id'] in watched)]
         sort = query.get('sort','amount')
         metric = {'amount':'quote_units','volume':'units','price':'price','relative':'relative_volume'}.get(sort)

@@ -353,7 +353,7 @@
     const params={};
     if(selected==='market') {
       Object.assign(params,{coin:$('moduleCoin').value,search:$('moduleSearch').value,category:$('moduleCategory').value,
-        sort:$('moduleSort').value,offset:state.offset});
+        sort:$('moduleSort').value,trade_state:$('moduleTradeState').value,offset:state.offset});
       const selected = selectedWatch();
       if (selected.items.length) params.watch = JSON.stringify(selected.items);
       if ($('moduleOnlyWatch').checked && !selected.limited) params.only_watch = '1';
@@ -365,27 +365,30 @@
       if(revision===state.read&&active())render[selected](data);
     } catch(error) { if(revision===state.read)note.textContent=error.message; }
   }
-  async function overviewWatch() {
+  async function overviewMarket() {
+    if (document.hidden) return;
     const revision = ++state.read;
-    const root = $('overviewWatch');
-    root.replaceChildren();
+    const market = $('overviewMarket'), watchRoot = $('overviewWatch');
+    market.textContent = '讀取市場摘要中';
+    watchRoot.replaceChildren();
     const selected = selectedWatch();
-    if (!selected.items.length) {
-      root.textContent = '此聯盟及計價幣尚無自選道具';
-      return;
-    }
     try {
-      const data = await get('market', {coin: $('moduleCoin').value, watch: JSON.stringify(selected.items), only_watch: '1'});
+      const data = await get('market', {coin: $('moduleCoin').value, watch: JSON.stringify(selected.items), summary: '1'});
       if (page !== 'overview' || revision !== state.read) return;
       const recent = (data.watch_rows || []).filter(row => watch.has(marketKey(row)))
         .sort((a, b) => Math.abs(b.changes['4'] ?? 0) - Math.abs(a.changes['4'] ?? 0)).slice(0, 3);
-      root.append(node('p', (data.observed_at == null ? '目前沒有可用的自選行情' :
-        time(data.observed_at) + ' ｜ ' + $('moduleCoin').value)));
-      if (recent.length) makeTable(root, ['道具', '4h 價變'], recent.map(row => [
-        name(row.item_id), percent(row.changes['4']),
+      market.textContent = data.observed_at == null ? '此聯盟暫無可用行情' : time(data.observed_at) + ' ｜ ' + $('moduleCoin').value;
+      if (data.movers?.length) makeTable(market, ['道具', '4h 價變', '相對成交量'], data.movers.map(row => [
+        name(row.item_id), percent(row.changes['4']), row.relative_volume == null ? '未知' : fmt(row.relative_volume) + '×',
       ]));
+      else if (data.observed_at != null) market.append(node('p', '此時段暫無可比較的直接成交價變'));
+      if (recent.length) {
+        makeTable(watchRoot, ['道具', '4h 價變'], recent.map(row => [name(row.item_id), percent(row.changes['4'])]));
+      } else {
+        watchRoot.textContent = selected.items.length ? '此時段沒有可用的自選行情' : '此聯盟及計價幣尚無自選道具';
+      }
     } catch (error) {
-      if (page === 'overview' && revision === state.read) root.textContent = error.message;
+      if (page === 'overview' && revision === state.read) market.textContent = error.message;
     }
   }
 
@@ -425,7 +428,7 @@
     const sameView = contextKey && state.realm === realm && state.league === league;
     contextKey = nextKey;
     if (!sameView) Object.assign(state, {realm, league, offset: 0, scope: null});
-    if (page === 'overview') overviewWatch();
+    if (page === 'overview') overviewMarket();
     else if (page === 'settings') loadHealth();
     else if (!sameView || $('moduleName').value === 'market') refresh();
   };
@@ -435,7 +438,7 @@
   $('moduleNext').onclick=()=>{state.offset+=50;refresh();};
   $('moduleScope').onchange=()=>{state.scope=JSON.parse($('moduleScope').value);refresh();};
   $('moduleOnlyWatch').onchange=()=>{state.offset=0;refresh();};
-  for (const field of ['moduleCategory','moduleSort','moduleHour']) {
+  for (const field of ['moduleCategory','moduleTradeState','moduleSort','moduleHour']) {
     $(field).onchange=()=>{state.offset=0;refresh();};
   }
   $('moduleSearch').onkeydown=event=>{
