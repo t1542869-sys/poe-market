@@ -5,7 +5,7 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity, exchange
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -17,6 +17,7 @@ else:
     import exilence
     import item_catalog
     import exilence_identity
+    import exchange
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -40,7 +41,7 @@ ASSETS = {
     '/': ('index.html', 'text/html'),
     '/dashboard.css': ('dashboard.css', 'text/css'),
     **{f'/{name}.js': (f'{name}.js', 'text/javascript')
-       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names')},
+       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names', 'navigation', 'exchanges')},
 }
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -116,6 +117,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
             (realm, league, hour, b, a, float(vb), float(va), va / vb if vb else None, observed, origin),
         ])
     with db() as c:
+        changes_before = c.total_changes
         c.executemany('''
             INSERT INTO market(realm,league,hour,item,quote,units,quote_units,price,observed_at,price_origin)
             VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -125,6 +127,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
             WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
                OR excluded.price IS NOT market.price OR market.observed_at IS NULL
         ''', rows)
+        changed = c.total_changes != changes_before
         c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
                   (realm,hour,repo,observed))
         if cursor_key is not None:
@@ -134,6 +137,15 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
                 (cursor_key, str(hour + HOUR)),
                 (progress_key(realm, repo), json.dumps(progress)),
             ])
+    if changed:
+        exchange.invalidate(DB, realm, hour)
+        if hour == observed // HOUR * HOUR - HOUR:
+            try:
+                with db() as c:
+                    exchange.prewarm(c, DB, realm, {row['league'] for row in markets}, hour)
+            except sqlite3.Error:
+                # Readers can retry the scan. Market ingestion is already committed.
+                pass
     return len(rows)
 
 
@@ -358,14 +370,15 @@ def nonneg(x):
     if not math.isfinite(x) or x<0:raise ValueError('請輸入有限的非負數')
     return x
 
-def data(realm,league,quote,item,include_history=True,include_series=True):
+def data(realm,league,quote,item,include_history=True,include_series=True,view=''):
     with db() as c:
         leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? UNION SELECT league FROM profit_sessions WHERE realm=? UNION SELECT league FROM profit_trades WHERE realm=? ORDER BY league',(realm,realm,realm,realm,realm))]
         if not league and leagues:league=leagues[0]
         p=(realm,league)
-        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? AND price > 0 GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
+        full_market = view in ('', 'research')
+        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? AND price > 0 GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)] if full_market else []
         if quote not in quotes and quotes:quote=quotes[0]
-        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=? AND price > 0',p).fetchone()[0]
+        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=? AND price > 0',p).fetchone()[0] if full_market else None
         market=[];hist=[]
         if last is not None:
             for r in c.execute('SELECT * FROM market WHERE realm=? AND league=? AND quote=? AND hour=? AND price > 0 ORDER BY quote_units DESC',(*p,quote,last)):
@@ -378,8 +391,26 @@ def data(realm,league,quote,item,include_history=True,include_series=True):
             if (not item or item not in [r['item'] for r in market]) and market:item=market[0]['item']
             if include_series:
                 hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
-        runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)] if include_history else []
-        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history else []
+        if view == 'profit':
+            market = [dict(r) for r in c.execute(
+                'SELECT DISTINCT item FROM market WHERE realm=? AND league=? AND hour=('
+                'SELECT MAX(hour) FROM market WHERE realm=? AND league=?) AND price>0', (*p, *p))]
+        summary = None
+        if view == 'overview':
+            latest = c.execute('''
+                SELECT p.ts,p.valuation,s.quote FROM profit_snapshots p
+                JOIN profit_sessions s ON p.session_id=s.id
+                WHERE s.realm=? AND s.league=? ORDER BY p.ts DESC,p.id DESC LIMIT 1
+            ''', p).fetchone()
+            if latest:
+                valuation = json.loads(latest['valuation'])
+                summary = dict(ts=latest['ts'], quote=latest['quote'], net=valuation.get('net'))
+            else:
+                net = c.execute('SELECT SUM(loot-cost) FROM runs WHERE realm=? AND league=?', p).fetchone()[0]
+                if net is not None:
+                    summary = dict(net=net)
+        runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)] if include_history and view in ('', 'profit') else []
+        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history and view in ('', 'research') else []
     for b in builds:
         prev=next((x for x in builds if x['day']<b['day'] and all(x[k]==b[k] for k in ('build','item','affix','material'))),None)
         b['delta_pp']=100*(b['players']/b['sample']-prev['players']/prev['sample']) if prev else None
@@ -397,7 +428,7 @@ def data(realm,league,quote,item,include_history=True,include_series=True):
         feed['status'] = '已保留上次同步資料'
     return dict(cloud_repo=repo, realm=realm, league=league, leagues=leagues, quotes=quotes,
                 quote=quote, item=item, last=last, market=market, hist=hist, runs=runs,
-                builds=builds, status=feed['status'], market_feed=feed,
+                builds=builds, summary=summary, status=feed['status'], market_feed=feed,
                 enabled=config('enabled_'+realm)=='1')
 
 def refresh_profit_activity():
@@ -596,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code='-', size='-'):
         path = getattr(self, 'path', '').partition('?')[0]
-        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules')
+        known = tuple(ASSETS) + ('/oauth/callback', '/data', '/profit', '/storage', '/modules', '/exchange')
         method = self.command if self.command in ('GET', 'POST') else '-'
         self.log_message('%s %s %s', method, path if path in known else '[local]', code)
 
@@ -662,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/data':
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
                                         query.get('item', [''])[0], query.get('history') != ['0'],
-                                        query.get('series') != ['0']), csrf=CSRF))
+                                        query.get('series') != ['0'], query.get('view', [''])[0]), csrf=CSRF))
         try:
             if url.path == '/item-names':
                 result = {}
@@ -681,10 +712,21 @@ class Handler(BaseHTTPRequestHandler):
                     result=dashboard.load(c,options.get('name'),realm,league,options,config('cloud_repo'))
                     public_cache.prune(c,int(time.time()))
                 return self.reply(result)
+            if url.path == '/exchange':
+                with db() as c:
+                    return self.reply(exchange.load(c, DB, realm, league,
+                                                    {k: v[0] for k, v in query.items()}, int(time.time())))
             if url.path == '/storage':
                 with db() as c:
                     return self.reply(public_cache.usage(c, DB, int(time.time())))
             if url.path == '/profit':
+                settings = dict(
+                    csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
+                    exilence=bool(EXILENCE and realm == 'poe1' and league == EXILENCE.league),
+                    exilence_status=EXILENCE_STATUS if realm == 'poe1' else '',
+                    stash=STASH.status() if realm == 'poe1' else dict(configured=False, connected=False, retry_at=0))
+                if query.get('settings') == ['1']:
+                    return self.reply(settings)
                 with db() as c:
                     c.execute('BEGIN')
                     before = query.get('before', [None])[0]
@@ -694,11 +736,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = profit.view(c, realm, league, query.get('history') != ['0'], before=cursor,
                                          before_trade=profit.integer(query.get('before_trade', ['0'])[0]),
                                          limit=100)
-                return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
-                                       exilence=bool(EXILENCE and realm == 'poe1' and league == EXILENCE.league),
-                                       exilence_status=EXILENCE_STATUS if realm == 'poe1' else '',
-                                       stash=STASH.status() if realm == 'poe1' else
-                                       dict(configured=False, connected=False, retry_at=0)))
+                return self.reply(dict(result, **settings))
             if url.path == '/profit/insights':
                 with db() as c:
                     c.execute('BEGIN')
