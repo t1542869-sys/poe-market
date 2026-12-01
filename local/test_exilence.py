@@ -160,7 +160,7 @@ class ExilenceTests(unittest.TestCase):
         with (patch.dict(exilence.os.environ, {'PRIVATE_TOKEN': 'synthetic', 'PATH': '/fixture'}, clear=True),
               patch.object(exilence, 'windows_running', return_value=False)):
             adapter.launch(runner)
-        self.assertEqual(runner.call_args.args, ([str(fake)],))
+        self.assertEqual(runner.call_args.args, ([str(fake.resolve())],))
         self.assertEqual(runner.call_args.kwargs['env'], {'PATH': '/fixture'})
         self.assertFalse(runner.call_args.kwargs['shell'])
 
