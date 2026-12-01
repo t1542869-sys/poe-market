@@ -24,6 +24,8 @@ else:
     dashboard = None
 DB=ROOT/'analytics.sqlite3'
 EXILENCE = None
+EXILENCE_STATUS = ''
+EXILENCE_CONFIG = threading.Lock()
 LOCK=threading.Lock()
 CSRF = secrets.token_urlsafe(32)
 PROFIT_ACTIVE = threading.Event()
@@ -454,8 +456,27 @@ def stash_worker():
 
 
 def profit_action(action, realm, league, a):
+    global EXILENCE, EXILENCE_STATUS
     at_ms = int(time.time() * 1000)
     now = at_ms // 1000
+    if action in ('exilence_inspect', 'exilence_setup'):
+        if realm != 'poe1' or not league or a.get('acknowledge_upload') is not True:
+            raise ValueError('請選擇 PoE1 聯盟並確認對 Exilence 自身傳輸的同意')
+        existing = EXILENCE
+        selected_path = a.get('database') or (str(existing.path) if existing else '')
+        if action == 'exilence_inspect':
+            exilence.compression()
+            profiles = exilence.discover(exilence.find_database(selected_path), league)
+            return dict(profiles=profiles, saved_profile=existing.profile if existing else None,
+                        saved_tabs=existing.tabs if existing else [],
+                        saved_executable=str(existing.executable) if existing and existing.executable else '')
+        with EXILENCE_CONFIG, db() as c:
+            if c.execute("SELECT 1 FROM profit_sessions WHERE exilence_scope IS NOT NULL AND state<>'ended'").fetchone():
+                raise ValueError('請先結束現有 Exilence 場次再更換來源')
+            EXILENCE = exilence.setup(storage_paths.private_root(), selected_path, league,
+                                      a.get('profile'), a.get('tabs'), a.get('executable'), EXILENCE)
+            EXILENCE_STATUS = '來源設定已儲存，請等 Exilence 完成一次快照'
+        return {}
     if action == 'timezone':
         zone = a['timezone']
         if not isinstance(zone, str) or not re.fullmatch(r'[A-Za-z_+-]+(?:/[A-Za-z0-9_+-]+){0,2}', zone):
@@ -482,8 +503,9 @@ def profit_action(action, realm, league, a):
             if a.get('exilence') is True:
                 if a.get('tabs') or realm != 'poe1':
                     raise ValueError('請只選 Exilence 快照來源')
-                capture = from_exilence(profit.parse_items(a['items']))
-                return {'session_id': profit.start(c, realm, league, a, now, capture=capture)}
+                with EXILENCE_CONFIG:
+                    capture = from_exilence(profit.parse_items(a['items']))
+                    return {'session_id': profit.start(c, realm, league, a, now, capture=capture)}
             if a.get('tabs') and not STASH.status()['connected']:
                 raise ValueError('請先完成 PoE1 倉庫授權')
             return {'session_id': profit.start(c, realm, league, a, now)}
@@ -621,6 +643,7 @@ class Handler(BaseHTTPRequestHandler):
                                          limit=100)
                 return self.reply(dict(result, csrf=CSRF, timezone=config('profit_timezone', 'Asia/Taipei'),
                                        exilence=bool(EXILENCE and realm == 'poe1' and league == EXILENCE.league),
+                                       exilence_status=EXILENCE_STATUS if realm == 'poe1' else '',
                                        stash=STASH.status() if realm == 'poe1' else
                                        dict(configured=False, connected=False, retry_at=0)))
             if url.path == '/profit/insights':
@@ -728,11 +751,17 @@ if __name__=='__main__':
     init()
     if '--exilence' in sys.argv:
         try:
-            EXILENCE = exilence.load(storage_paths.private_root())
-            EXILENCE_CHILD = EXILENCE.launch()
+            adapter = exilence.load(storage_paths.private_root())
+            adapter.preflight()
+            EXILENCE = adapter
+            adapter.launch()
+            EXILENCE_STATUS = '已啟用 Exilence 本機快照'
+        except FileNotFoundError:
+            EXILENCE_STATUS = '尚未設定 Exilence 來源，仍可使用手動及 CSV'
+        except exilence.ExilenceError as error:
+            EXILENCE_STATUS = str(error)
         except (OSError, ValueError):
-            server.server_close()
-            raise SystemExit('Exilence 設定或啟動失敗，請核對本機設定與執行檔') from None
+            EXILENCE_STATUS = 'Exilence 設定或執行檔無法使用，仍可使用其他來源'
     for background in (worker, clock_worker, stash_worker):
         threading.Thread(target=background, daemon=True).start()
     print('PoE Analytics: http://127.0.0.1:8765', flush=True)

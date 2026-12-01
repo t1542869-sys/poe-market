@@ -54,16 +54,17 @@ class ExilenceTests(unittest.TestCase):
         self.writer.executescript("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE _sqlx_migrations(version,success,checksum);
-            CREATE TABLE profiles(account_id,id,league_id,stash_tab_ids,PRIMARY KEY(account_id,id));
+            CREATE TABLE profiles(account_id,id,league_id,stash_tab_ids,name,PRIMARY KEY(account_id,id));
             CREATE TABLE snapshots(account_id,id,profile_id,created_at,body,PRIMARY KEY(account_id,id));
+            CREATE TABLE snapshot_tabs(account_id,snapshot_id,position,tab_id,name);
             CREATE TABLE item_definitions(id INTEGER PRIMARY KEY,encoded);
             CREATE TABLE login(session_token,ggg_access_token);
             INSERT INTO login VALUES('synthetic-session-token','synthetic-ggg-token');
         """)
         with self.writer:
             self.writer.execute('INSERT INTO _sqlx_migrations VALUES(1,1,?)', (exilence.MIGRATION,))
-            self.writer.execute('INSERT INTO profiles VALUES(?,?,?,?)',
-                                ('fixture-account', PROFILE, LEAGUE, json.dumps([TAB, OTHER_TAB])))
+            self.writer.execute('INSERT INTO profiles VALUES(?,?,?,?,?)',
+                                ('fixture-account', PROFILE, LEAGUE, json.dumps([TAB, OTHER_TAB]), 'Fixture profile'))
             self.writer.execute('INSERT INTO item_definitions VALUES(-7,?)', (identity(),))
         self.config = dict(format='v2.0.0-beta.4', acknowledge_upload=True, database=str(self.source),
                            profile_id=PROFILE, league=LEAGUE, tabs=[TAB, OTHER_TAB], items={
@@ -103,15 +104,17 @@ class ExilenceTests(unittest.TestCase):
         self.assertEqual((self.source.read_bytes(), wal.read_bytes()), before)
 
     def test_scope_version_clock_and_ambiguity(self):
-        self.put(1, (NOW - 361) * 1000)
+        self.put(1, (NOW - 479) * 1000)
+        self.assertEqual(self.capture().values, {ITEM: {'quantity': 10}})
+        self.put(2, (NOW - 481) * 1000)
         with self.assertRaisesRegex(exilence.ExilenceError, '過舊'):
-            self.capture()
-        self.put(2, (NOW + 1) * 1000)
+            self.capture(NOW + 2)
+        self.put(3, (NOW + 1) * 1000)
         with self.assertRaisesRegex(exilence.ExilenceError, '時間不一致'):
             self.capture()
         with self.assertRaisesRegex(exilence.ExilenceError, 'PoE1'):
             self.adapter.capture('poe2', LEAGUE, [ITEM], NOW * 1000)
-        self.put(3, (NOW + 2) * 1000, body=tab(TAB, 1) + tab(OTHER_TAB, 1, 9))
+        self.put(4, (NOW + 2) * 1000, body=tab(TAB, 1) + tab(OTHER_TAB, 1, 9))
         with self.writer:
             self.writer.execute('INSERT INTO item_definitions VALUES(9,?)', (identity(),))
         self.assertEqual(self.capture(NOW + 3).values, {})
@@ -149,6 +152,45 @@ class ExilenceTests(unittest.TestCase):
         self.assertEqual(runner.call_args.args, ([str(fake)],))
         self.assertEqual(runner.call_args.kwargs['env'], {'PATH': '/fixture'})
         self.assertFalse(runner.call_args.kwargs['shell'])
+
+    def test_setup_selects_named_scope_saves_only_local_settings_and_preflights(self):
+        snapshot = self.put(1, NOW * 1000)
+        with self.writer:
+            self.writer.execute('INSERT INTO snapshot_tabs VALUES(?,?,?,?,?)',
+                                ('fixture-account', snapshot, 0, OTHER_TAB, '<Fixture TAB>'))
+        found = exilence.discover(self.source, LEAGUE)
+        self.assertEqual(found[0]['name'], 'Fixture profile')
+        self.assertEqual(found[0]['tabs'][1]['name'], '<Fixture TAB>')
+        self.assertEqual(exilence.discover(self.source, 'Other'), [])
+        adapter = exilence.setup(self.root, str(self.source), LEAGUE, PROFILE, [OTHER_TAB], existing=self.adapter)
+        adapter.preflight()
+        self.assertEqual(exilence.load(self.root).tabs, [OTHER_TAB])
+        self.assertEqual(adapter.capture('poe1', LEAGUE, [ITEM], NOW * 1000).values, {ITEM: {'quantity': 6}})
+        self.assertEqual(adapter.items[profit.COINS['C']], ('Chaos Orb', 'Chaos Orb', 5, 0, '', False))
+        self.assertNotIn('synthetic-session-token', (self.root / 'exilence.json').read_text())
+        with patch.dict(exilence.os.environ, {}, clear=True), patch.object(Path, 'home', return_value=self.root):
+            with self.assertRaisesRegex(exilence.ExilenceError, '指定'):
+                exilence.find_database('')
+
+    def test_windows_process_lookup_reuses_running_exilence(self):
+        path = self.root / 'exilence-ce-ng.exe'
+        path.touch()
+        runner = Mock(return_value=Mock(stdout='"Exilence-ce-ng.exe","1337","Console","1","42 K"\n'))
+        self.assertTrue(exilence.windows_running(path, runner))
+        adapter = exilence.Adapter(dict(self.config, executable=str(path)))
+        start = Mock()
+        with (patch.object(exilence.sys, 'platform', 'win32'),
+              patch.object(exilence, 'windows_running', return_value=True)):
+            self.assertIsNone(adapter.launch(start))
+        start.assert_not_called()
+
+    def test_locked_source_does_not_modify_source(self):
+        self.writer.execute('PRAGMA journal_mode=DELETE')
+        self.writer.execute('BEGIN EXCLUSIVE')
+        with self.assertRaisesRegex(exilence.ExilenceError, '忙碌|唯讀'):
+            self.adapter.preflight()
+        self.writer.rollback()
+        self.adapter.preflight()
 
     def test_profit_boundary_dedup_and_ggg_revaluation_remain_local(self):
         local = self.root / 'analytics.sqlite3'
@@ -194,6 +236,45 @@ class ExilenceTests(unittest.TestCase):
             urlopen.assert_not_called()
         self.assertNotIn(b'synthetic-ggg-token', local.read_bytes())
         self.assertNotIn(b'fixture-account', local.read_bytes())
+
+    def test_partial_interval_marks_coverage_and_never_books_complete_net(self):
+        local = self.root / 'analytics.sqlite3'
+        self.put(1, NOW * 1000)
+        form = dict(strategy='Fixture', scope='Selected tabs', items=ITEM+'\n'+MISSING,
+                    quote='C', cadence=15, exilence=True)
+        with (patch.object(app, 'DB', local), patch.object(app, 'EXILENCE', self.adapter),
+              patch.object(app.time, 'time') as clock):
+            clock.return_value = NOW
+            app.init()
+            with app.db() as db:
+                db.execute('INSERT INTO market VALUES(?,?,?,?,?,?,?,?,?,?)',
+                           ('poe1', LEAGUE, NOW-3600, ITEM, profit.COINS['C'], 1, 100, 100, NOW, 'GGG fixture'))
+            sid = app.profit_action('start', 'poe1', LEAGUE, form)['session_id']
+            self.put(2, (NOW+10)*1000, a=6, b=6)
+            clock.return_value = NOW+10
+            with app.db() as db, profit.write(db):
+                profit.advance(db, NOW+10)
+            saved = app.profit_action('snapshot', 'poe1', LEAGUE, dict(
+                session_id=sid, key='partial', reviewed=True, flows=[
+                    dict(kind='inside_cost', item=ITEM, units=1),
+                    dict(kind='outside_cost', item='C', units=30),
+                ],
+            ))['snapshot_id']
+            with app.db() as db:
+                value = profit.detail(db, 'poe1', LEAGUE, sid, saved)['valuation']
+                self.assertEqual((value['state'], value['net'], value['comparable'], value['total']),
+                                 ('incomplete', None, 1, 2))
+                self.assertEqual((value['known_net'], value['inside_cost'], value['outside_cost']), (170, 100, 30))
+            clock.return_value = NOW+20
+            with self.assertRaisesRegex(ValueError, '已使用'):
+                app.profit_action('snapshot', 'poe1', LEAGUE, dict(session_id=sid, key='again', finish='end'))
+            app.profit_action('end', 'poe1', LEAGUE, dict(session_id=sid, discard=True))
+            app.init()
+            with app.db() as db:
+                report = profit.view(db, 'poe1', LEAGUE)
+                self.assertTrue(any(row['valuation']['state'] == 'discarded' and row['seconds'] == 10
+                                    for row in report['history']))
+                self.assertEqual(profit.detail(db, 'poe1', LEAGUE, sid, saved)['valuation']['known_net'],170)
 
 
 if __name__ == '__main__':

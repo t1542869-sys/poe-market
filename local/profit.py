@@ -403,7 +403,7 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
         summary['covered_values'][item] = {'quantity': quantity_value, 'change': hold_value}
 
     priced_flows = []
-    external, costs, inside = [], [], []
+    external, covered_external, costs, inside = [], [], [], []
     flow_missing = False
     preserved_prices = preserved_prices or {}
     for flow in flows:
@@ -430,7 +430,10 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
             elif kind == 'outside_cost':
                 costs.append(units * value)
             else:
-                external.append(units * value * (1 if kind == 'in' else -1))
+                movement = units * value * (1 if kind == 'in' else -1)
+                external.append(movement)
+                if item in base_prices:
+                    covered_external.append(movement)
         priced_flows.append((kind, item, units, text(flow.get('note', ''), required=False), price))
 
     has_trades = db.execute("""
@@ -448,12 +451,15 @@ def interval(db, session, previous, current, at, flows, reviewed, preserved_pric
         state = 'unclassified'
     else:
         state = 'farming'
+    known_net = (qty_value - math.fsum(covered_external) - math.fsum(costs)
+                 if state == 'incomplete' and reviewed and not has_trades and comparable else None)
     summary.update(state=state, comparable=comparable, total=len(coverage_items),
                    quantity=qty_value, change=holding, asset=qty_value + holding if holding is not None else None,
                    external=net_external, outside_cost=outside,
                    inside_cost=None if any(f[0] == 'inside_cost' and f[4]['value'] is None for f in priced_flows)
                    else math.fsum(inside),
                    net=qty_value - net_external - outside if state == 'farming' else None,
+                   known_net=known_net,
                    missing=sorted(set(missing)))
     return summary, priced_flows
 

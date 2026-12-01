@@ -1,6 +1,7 @@
 """Read-only quantity snapshots for the Exilence CE beta.4 local format."""
 
 from collections import Counter, defaultdict
+import csv
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import hashlib
@@ -11,6 +12,8 @@ import re
 import sqlite3
 import struct
 import subprocess
+import sys
+from tempfile import NamedTemporaryFile
 import time
 
 if __package__:
@@ -24,7 +27,8 @@ else:
 MAX_COMPRESSED = 8 * 1024 * 1024
 MAX_DECODED = 24 * 1024 * 1024
 MAX_ROWS = 20_000
-MAX_AGE_SECONDS = 360
+MAX_AGE_SECONDS = 480
+MAX_TABS = 128
 UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 TAB = re.compile(r'[a-f0-9]{10}')
 MARKET_ID = re.compile(r'Metadata/Items/[A-Za-z0-9_./-]{1,290}')
@@ -33,9 +37,23 @@ MIGRATION = bytes.fromhex('d43530720c05bd3e011ae4d28528dc127c44791aebc761c23320d
 MIGRATION_CRLF = bytes.fromhex('78f278dca23caa575bd39abd6db68abd3770f3208171329351b650488c3dd56be210c9f9784822903afa166ed6d4b86e')
 COLUMNS = {
     '_sqlx_migrations': {'version', 'success', 'checksum'},
-    'profiles': {'id', 'account_id', 'league_id', 'stash_tab_ids'},
+    'profiles': {'id', 'account_id', 'league_id', 'stash_tab_ids', 'name'},
+    'snapshot_tabs': {'account_id', 'snapshot_id', 'position', 'tab_id', 'name'},
     'snapshots': {'id', 'profile_id', 'account_id', 'created_at', 'body'},
     'item_definitions': {'id', 'encoded'},
+}
+APP_DATA = 'com.exilence.exilence-ce-ng'
+DATABASE = 'exilence-ce-ng.db'
+# Canonical IDs verified in the official PoE1 exchange, with beta.4's
+# derivation for an ordinary currency whose GGG name is empty.
+COMMON_ITEMS = {
+    'Metadata/Items/Currency/' + ident: dict(name=name, type_line=name, frame_type=5,
+                                            tier=0, variant='', corrupted=False)
+    for ident, name in (
+        ('CurrencyRerollRare', 'Chaos Orb'), ('CurrencyModValues', 'Divine Orb'),
+        ('CurrencyAddModToRare', 'Exalted Orb'), ('CurrencyUpgradeToRare', 'Orb of Alchemy'),
+        ('CurrencyRerollMagic', 'Orb of Alteration'), ('CurrencyUpgradeToMagic', 'Orb of Transmutation'),
+    )
 }
 
 
@@ -75,7 +93,9 @@ def read_connection(path):
             db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
             db.set_authorizer(authorize)
             yield db
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        if getattr(error, 'sqlite_errorcode', None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise ExilenceError('Exilence 資料庫忙碌，請稍後重試') from None
         raise ExilenceError('無法唯讀開啟 Exilence 快照，請確認版本、權限與資料庫狀態') from None
 
 
@@ -143,7 +163,7 @@ def packed(data, fixed):
             yield value
 
 
-def quantities_from_tab(data, scope):
+def quantities_from_tab(data, scope, selected):
     tab, kind = '', 0
     columns = []
     for field, wire, value in fields(data):
@@ -159,6 +179,8 @@ def quantities_from_tab(data, scope):
         raise ExilenceError('Exilence 快照的倉庫頁類型不符')
     if tab not in scope:
         raise ExilenceError('Exilence 快照的倉庫範圍已變更')
+    if tab not in selected:
+        return tab, ()
     ids, units = [], []
     for field, wire, value in columns:
         target = ids if field == 6 else units
@@ -177,11 +199,8 @@ def quantities_from_tab(data, scope):
     return tab, zip(ids, units)
 
 
-def decode_body(blob, scope):
-    try:
-        import zstandard
-    except ImportError:
-        raise ExilenceError('請先安裝本機的 Exilence 可選 zstandard 依賴') from None
+def decode_body(blob, scope, selected):
+    zstandard = compression()
     try:
         frame = zstandard.get_frame_parameters(blob)
         if frame.window_size > MAX_DECODED or (
@@ -199,7 +218,7 @@ def decode_body(blob, scope):
             continue
         if wire != 2:
             raise ExilenceError('Exilence 倉庫頁的格式不符')
-        tab, entries = quantities_from_tab(value, scope)
+        tab, entries = quantities_from_tab(value, scope, selected)
         if tab is None:
             continue
         if tab in visited:
@@ -211,7 +230,7 @@ def decode_body(blob, scope):
                 raise ExilenceError('Exilence 道具數量列超出上限')
             signed_id = ident - 2**64 if ident >= 2**63 else ident
             totals[signed_id] += units
-    if visited != scope:
+    if not selected <= visited:
         raise ExilenceError('Exilence 快照缺少監控範圍內的倉庫頁')
     return totals
 
@@ -263,10 +282,132 @@ def absolute_file(raw):
     return path.resolve()
 
 
+def compression():
+    try:
+        import zstandard
+    except ImportError:
+        raise ExilenceError('缺少 Exilence 的 zstandard 依賴，請依使用說明安裝') from None
+    return zstandard
+
+
+def verify_version(db):
+    rows = db.execute('SELECT version,success,checksum FROM _sqlx_migrations LIMIT 3').fetchall()
+    if rows not in ([(1, 1, MIGRATION)], [(1, 1, MIGRATION_CRLF)]):
+        raise ExilenceError('Exilence 資料庫遷移版本與 beta.4 不符')
+
+
+def tab_set(tabs):
+    if (type(tabs) is not list or not 0 < len(tabs) <= MAX_TABS
+            or any(type(tab) is not str or not TAB.fullmatch(tab) for tab in tabs)
+            or len(set(tabs)) != len(tabs)):
+        raise ExilenceError('Exilence 設定檔的倉庫範圍無效')
+    return set(tabs)
+
+
+def stored_tabs(encoded):
+    try:
+        tabs = json.loads(encoded)
+    except (TypeError, ValueError, RecursionError):
+        raise ExilenceError('Exilence 設定檔的倉庫欄位不符') from None
+    return tab_set(tabs)
+
+
+def find_database(raw):
+    if raw:
+        path = absolute_file(raw)
+    else:
+        roots = [Path.home() / 'Library/Application Support', Path.home() / '.local/share']
+        roots += [Path(os.environ[key]) for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME') if os.environ.get(key)]
+        candidates = {root / APP_DATA / DATABASE for root in roots if root.is_absolute()}
+        found = {absolute_file(str(candidate)) for candidate in candidates if candidate.is_file()}
+        if len(found) != 1:
+            raise ExilenceError('請指定已安裝的 Exilence beta.4 本機資料庫路徑')
+        path = found.pop()
+    if path.name != DATABASE:
+        raise ExilenceError('請指定 beta.4 的 exilence-ce-ng.db')
+    return path
+
+
+def discover(path, league):
+    with read_connection(path) as db:
+        verify_version(db)
+        rows = db.execute("""
+            SELECT id, CASE WHEN length(name)<=120 THEN name END,
+                   CASE WHEN length(stash_tab_ids)<=2048 THEN stash_tab_ids END
+            FROM profiles WHERE league_id=? ORDER BY id LIMIT 101
+        """, (league,)).fetchall()
+        if len(rows)>100:
+            raise ExilenceError('此聯盟的 Exilence 設定檔數量超出上限')
+        identities = Counter(row[0] for row in rows)
+        profiles = []
+        for ident, name, raw_tabs in rows:
+            if type(ident) is not str or not UUID.fullmatch(ident) or identities[ident] != 1:
+                continue
+            try:
+                tabs = sorted(stored_tabs(raw_tabs))
+            except ExilenceError:
+                continue
+            labels = db.execute("""
+                SELECT t.tab_id, CASE WHEN length(t.name)<=120 THEN t.name END FROM snapshot_tabs t
+                JOIN snapshots s ON t.account_id=s.account_id AND t.snapshot_id=s.id
+                JOIN profiles p ON p.id=s.profile_id AND p.account_id=s.account_id
+                WHERE p.id=? AND p.league_id=? AND s.id=(
+                    SELECT newer.id FROM snapshots newer WHERE newer.account_id=p.account_id AND newer.profile_id=p.id
+                    ORDER BY newer.created_at DESC,newer.id DESC LIMIT 1
+                ) ORDER BY t.position LIMIT ?
+            """, (ident, league, MAX_TABS+1)).fetchall()
+            names = dict(labels)
+            profiles.append(dict(id=ident, name=name or f'設定檔 {len(profiles)+1}', tabs=[
+                dict(id=tab, name=names.get(tab) or f'倉庫頁 {i}') for i, tab in enumerate(tabs, 1)
+            ]))
+    return profiles
+
+
+def setup(root, path, league, profile, tabs, executable=None, existing=None):
+    compression()
+    path = find_database(path)
+    profiles = {row['id']: row for row in discover(path, league)}
+    if type(profile) is not str or profile not in profiles:
+        raise ExilenceError('請選擇此聯盟的 Exilence 設定檔')
+    source_tabs = [tab['id'] for tab in profiles[profile]['tabs']]
+    items = COMMON_ITEMS
+    if existing is not None and existing.path == path and existing.league == league:
+        # Preserve any manually verified exact identities from a previous configuration.
+        keys = ('name', 'type_line', 'frame_type', 'tier', 'variant', 'corrupted')
+        items = COMMON_ITEMS | {ident: dict(zip(keys, values)) for ident, values in existing.items.items()}
+    config = dict(format='v2.0.0-beta.4', acknowledge_upload=True, database=str(path),
+                  profile_id=profile, league=league, tabs=tabs, source_tabs=source_tabs, items=items)
+    if executable:
+        config['executable'] = executable
+    adapter = Adapter(config)
+    target = root / 'exilence.json'
+    secure_file(target)
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=root, delete=False) as temporary:
+        scratch = Path(temporary.name)
+        try:
+            json.dump(config, temporary, ensure_ascii=False)
+            temporary.close()
+            scratch.replace(target)
+        finally:
+            scratch.unlink(missing_ok=True)
+    return adapter
+
+
+def windows_running(executable, run=subprocess.run):
+    root = Path(os.environ.get('SystemRoot', 'C:/Windows'))
+    try:
+        result = run([str(root / 'System32/tasklist.exe'), '/FI', f'IMAGENAME eq {executable.name}',
+                      '/FO', 'CSV', '/NH'], capture_output=True, text=True, errors='replace',
+                     timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError):
+        raise ExilenceError('無法確認 Exilence 是否已執行，請手動開啟或恢復其視窗') from None
+    return any(row and row[0].casefold() == executable.name.casefold() for row in csv.reader(result.stdout.splitlines()))
+
+
 class Adapter:
     def __init__(self, config):
         required = {'format', 'acknowledge_upload', 'database', 'profile_id', 'league', 'tabs', 'items'}
-        if (type(config) is not dict or not required <= config.keys() <= required | {'executable'}
+        if (type(config) is not dict or not required <= config.keys() <= required | {'executable', 'source_tabs'}
                 or config['format'] != 'v2.0.0-beta.4' or config['acknowledge_upload'] is not True):
             raise ExilenceError('請確認 Exilence 設定版本與第三方上傳同意')
         self.path = absolute_file(config['database'])
@@ -277,10 +418,13 @@ class Adapter:
         self.tabs = config['tabs']
         if (type(self.profile) is not str or not UUID.fullmatch(self.profile)
                 or type(self.league) is not str or not 0 < len(self.league) <= 200
-                or type(self.tabs) is not list or not 0 < len(self.tabs) <= 32
+                or type(self.tabs) is not list or not 0 < len(self.tabs) <= MAX_TABS
                 or any(type(tab) is not str or not TAB.fullmatch(tab) for tab in self.tabs)
                 or len(set(self.tabs)) != len(self.tabs)):
             raise ExilenceError('Exilence 聯盟、設定檔或倉庫範圍不符')
+        self.source_tabs = tab_set(config.get('source_tabs', self.tabs))
+        if not set(self.tabs) <= self.source_tabs:
+            raise ExilenceError('選定的倉庫頁不在設定檔範圍內')
         items = config['items']
         if (type(items) is not dict or not 0 < len(items) <= 200
                 or any(type(key) is not str or not MARKET_ID.fullmatch(key) for key in items)):
@@ -299,21 +443,14 @@ class Adapter:
             raise ExilenceError('此場次沒有已對應 GGG ID 的 Exilence 道具')
         file = self.path.stat(follow_symlinks=False)
         with read_connection(self.path) as db:
-            versions = db.execute('SELECT version,success,checksum FROM _sqlx_migrations LIMIT 3').fetchall()
-            if versions not in ([(1, 1, MIGRATION)], [(1, 1, MIGRATION_CRLF)]):
-                raise ExilenceError('Exilence 資料庫遷移版本與 beta.4 不符')
+            verify_version(db)
             profiles = db.execute(
                 'SELECT league_id, CASE WHEN length(stash_tab_ids)<=2048 THEN stash_tab_ids END'
                 ' FROM profiles WHERE id=? LIMIT 2', (self.profile,)
             ).fetchall()
             if len(profiles) != 1 or profiles[0][0] != league:
                 raise ExilenceError('Exilence 設定檔不唯一或聯盟不符')
-            try:
-                tabs = json.loads(profiles[0][1])
-            except (TypeError, ValueError, RecursionError):
-                raise ExilenceError('Exilence 設定檔的倉庫欄位不符') from None
-            if (type(tabs) is not list or any(type(tab) is not str for tab in tabs)
-                    or sorted(tabs) != sorted(scoped)):
+            if stored_tabs(profiles[0][1]) != self.source_tabs:
                 raise ExilenceError('Exilence 設定檔的倉庫範圍已變更')
             row = db.execute("""
                 SELECT s.id, s.created_at, CASE WHEN length(s.body) BETWEEN 1 AND ? THEN s.body END
@@ -327,7 +464,7 @@ class Adapter:
                 raise ExilenceError('Exilence 快照識別碼或時間無效')
             if not 0 <= at_ms - captured_ms <= MAX_AGE_SECONDS * 1000:
                 raise ExilenceError('Exilence 快照過舊或時間不一致，請等下一筆')
-            counts = decode_body(blob, scoped)
+            counts = decode_body(blob, self.source_tabs, scoped)
             matched = defaultdict(list)
             for numeric_id, identity in read_identities(db, list(counts)):
                 if identity in configured:
@@ -341,10 +478,19 @@ class Adapter:
             str(self.path), file.st_dev, file.st_ino, self.profile, self.league, sorted(scoped),
             sorted((item, self.items.get(item)) for item in items),
         ], ensure_ascii=False).encode()).hexdigest()
+        if self.source_tabs != scoped:
+            scope = hashlib.sha256((scope + ','.join(sorted(self.source_tabs))).encode()).hexdigest()
         return Capture(ident, captured_ms, scope, values)
 
+    def preflight(self):
+        compression()
+        profiles = discover(self.path, self.league)
+        if not any(row['id'] == self.profile and {tab['id'] for tab in row['tabs']} == self.source_tabs
+                   for row in profiles):
+            raise ExilenceError('找不到原本的 Exilence 設定檔或倉庫範圍已變更')
+
     def launch(self, start=subprocess.Popen):
-        if self.executable is None:
+        if self.executable is None or sys.platform == 'win32' and windows_running(self.executable):
             return None
         env_keys = {'HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'DISPLAY', 'WAYLAND_DISPLAY',
                     'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',

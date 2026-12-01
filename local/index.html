@@ -72,6 +72,19 @@ D</textarea>
       <div id="pTabs"></div>
       <small>選擇自動讀取的倉庫頁後，每行需填「市場 ID | GGG 英文 baseType」。例如 C | Chaos Orb。未選倉庫頁可手動或匯入 CSV。讀取期間請避免在各頁之間移動道具。</small>
     </div>
+    <details id="pExilenceSetup" hidden>
+      <summary>設定 Exilence CE 唯讀快照</summary>
+      <p id="pExilenceStatus" role="status"></p>
+      <label><input id="pExilenceAck" type="checkbox"> 我同意 Exilence CE 自身向其服務傳送快照</label>
+      <label>資料庫路徑（選填） <input id="pExilencePath" placeholder="留白使用已儲存或預設位置"></label>
+      <button id="pExilenceInspect">讀取目前聯盟的設定檔</button>
+      <div id="pExilenceScope" hidden>
+        <label>設定檔 <select id="pExilenceProfile"></select></label>
+        <div id="pExilenceTabs"></div>
+        <label>下次一起啟動的執行檔（選填） <input id="pExilenceExecutable"></label>
+        <button id="pExilenceSave">儲存並使用此來源</button>
+      </div>
+    </details>
     <label id="pExilenceChoice" hidden><input id="pFromExilence" type="checkbox"> 以 Exilence CE 最新快照建立基準</label>
     <button id="pStart">開始統計</button>
   </div>
