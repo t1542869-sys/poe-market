@@ -125,6 +125,6 @@ def due_scopes(db, scopes, now, request_budget=16):
 
 def private_series(root):
     root = Path(root).expanduser().resolve()
-    if any((p/'.git').exists() for p in (root,*root.parents)):
+    if any((p/'.git').is_file() or (p/'.git'/'HEAD').is_file() for p in (root,*root.parents)):
         raise ValueError('估價資料須在 Git 工作樹以外')
     return root/'economy.sqlite3'
