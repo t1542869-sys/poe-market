@@ -1,10 +1,11 @@
 """Local read-only PoE market analytics. Python 3.10+, no dependencies."""
 import json, sqlite3, time, threading, urllib.request, urllib.parse, math, os, re, csv, io, sys, webbrowser, secrets
+from contextlib import closing
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
-    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence
+    from . import market_data, profit, stash_oauth, public_cache, storage_paths, profit_insights, exilence, item_catalog, exilence_identity
     from .safe_http import decompress_limited, open_https, read_limited
 else:
     import market_data
@@ -14,6 +15,8 @@ else:
     import storage_paths
     import profit_insights
     import exilence
+    import item_catalog
+    import exilence_identity
     from safe_http import decompress_limited, open_https, read_limited
 
 ROOT=Path(__file__).resolve().parent
@@ -37,7 +40,7 @@ ASSETS = {
     '/': ('index.html', 'text/html'),
     '/dashboard.css': ('dashboard.css', 'text/css'),
     **{f'/{name}.js': (f'{name}.js', 'text/javascript')
-       for name in ('dashboard', 'profit', 'profit_report', 'modules')},
+       for name in ('dashboard', 'profit', 'profit_report', 'modules', 'item_names')},
 }
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -107,12 +110,11 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
     for market in markets:
         a, b = market['market_pair']
         va, vb = (market['volume_traded'][item] for item in (a, b))
-        if va and vb:
-            league = market['league']
-            rows.extend([
-                (realm, league, hour, a, b, float(va), float(vb), vb / va, observed, origin),
-                (realm, league, hour, b, a, float(vb), float(va), va / vb, observed, origin),
-            ])
+        league = market['league']
+        rows.extend([
+            (realm, league, hour, a, b, float(va), float(vb), vb / va if va else None, observed, origin),
+            (realm, league, hour, b, a, float(vb), float(va), va / vb if vb else None, observed, origin),
+        ])
     with db() as c:
         c.executemany('''
             INSERT INTO market(realm,league,hour,item,quote,units,quote_units,price,observed_at,price_origin)
@@ -121,7 +123,7 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
                 units=excluded.units, quote_units=excluded.quote_units, price=excluded.price,
                 observed_at=excluded.observed_at, price_origin=excluded.price_origin
             WHERE excluded.units != market.units OR excluded.quote_units != market.quote_units
-               OR excluded.price != market.price OR market.observed_at IS NULL
+               OR excluded.price IS NOT market.price OR market.observed_at IS NULL
         ''', rows)
         c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
                   (realm,hour,repo,observed))
@@ -356,25 +358,26 @@ def nonneg(x):
     if not math.isfinite(x) or x<0:raise ValueError('請輸入有限的非負數')
     return x
 
-def data(realm,league,quote,item,include_history=True):
+def data(realm,league,quote,item,include_history=True,include_series=True):
     with db() as c:
         leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM runs WHERE realm=? UNION SELECT league FROM builds WHERE realm=? UNION SELECT league FROM profit_sessions WHERE realm=? UNION SELECT league FROM profit_trades WHERE realm=? ORDER BY league',(realm,realm,realm,realm,realm))]
         if not league and leagues:league=leagues[0]
         p=(realm,league)
-        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
+        quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? AND price > 0 GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)]
         if quote not in quotes and quotes:quote=quotes[0]
-        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=?',p).fetchone()[0]
+        last=c.execute('SELECT MAX(hour) FROM market WHERE realm=? AND league=? AND price > 0',p).fetchone()[0]
         market=[];hist=[]
         if last is not None:
-            for r in c.execute('SELECT * FROM market WHERE realm=? AND league=? AND quote=? AND hour=? ORDER BY quote_units DESC',(*p,quote,last)):
+            for r in c.execute('SELECT * FROM market WHERE realm=? AND league=? AND quote=? AND hour=? AND price > 0 ORDER BY quote_units DESC',(*p,quote,last)):
                 a=dict(r)
                 for h in (1,4,24,168):
                     prev=c.execute('SELECT price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? AND hour=?',(*p,quote,r['item'],last-h*3600)).fetchone()
-                    a['change'+str(h)]=(r['price']/prev[0]-1)*100 if prev and prev[0]>0 else None
+                    a['change'+str(h)]=(r['price']/prev[0]-1)*100 if prev and prev[0] else None
                     if h==24:a['volume24']=(r['units']/prev[1]-1)*100 if prev and prev[1]>0 else None
                 market.append(a)
             if (not item or item not in [r['item'] for r in market]) and market:item=market[0]['item']
-            hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
+            if include_series:
+                hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
         runs=[dict(r) for r in c.execute('SELECT * FROM runs WHERE realm=? AND league=? ORDER BY ts DESC,id DESC',p)] if include_history else []
         builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history else []
     for b in builds:
@@ -455,6 +458,16 @@ def stash_worker():
         time.sleep(10)
 
 
+def local_item_names(realm):
+    return item_catalog.names(realm, storage_paths.private_root())
+
+
+def market_item_ids(realm):
+    with closing(db()) as c:
+        cached = c.execute('SELECT DISTINCT item FROM public_market.market WHERE realm=?', (realm,))
+        return set(item_catalog.bundled_ids(realm)) | {ident for ident, in cached}
+
+
 def profit_action(action, realm, league, a):
     global EXILENCE, EXILENCE_STATUS
     at_ms = int(time.time() * 1000)
@@ -496,15 +509,39 @@ def profit_action(action, realm, league, a):
     def from_exilence(items):
         if EXILENCE is None:
             raise ValueError('Exilence 唯讀來源尚未啟用')
-        return EXILENCE.capture(realm, league, items, at_ms)
+        if items is not None:
+            return EXILENCE.capture(realm, league, items, at_ms)
+        catalogue = local_item_names(realm)
+        exact = {ident: exilence.text_identity(row['identity']) for ident, row in catalogue.items()
+                 if 'identity' in row}
+        legacy_scope = {}
+        for ident, row in item_catalog.builtin('poe1').items():
+            en = row['en']
+            legacy_scope[ident] = (en, en, 5, 0, '', False)
+        reference = exilence_identity.load(storage_paths.private_root())
+        return EXILENCE.capture(realm, league, None, at_ms, exact, reference, legacy_scope=legacy_scope)
+
+    if action == 'exilence_mapping':
+        return from_exilence(None).mapping
 
     with db() as c:
+        if action == 'price':
+            quote = a['quote']
+            if quote not in profit.COINS:
+                raise ValueError('未知計價幣')
+            items = a['items']
+            if not isinstance(items, list) or not 1 <= len(items) <= profit.MAX_ITEMS:
+                raise ValueError('估價道具數超出上限')
+            scope = dict(realm=realm, league=league, quote=quote)
+            return {'prices': {item: profit.price_at(c, scope, item, now)
+                               for item in {profit.item_id(raw) for raw in items}}}
+
         if action == 'start':
             if a.get('exilence') is True:
                 if a.get('tabs') or realm != 'poe1':
                     raise ValueError('請只選 Exilence 快照來源')
                 with EXILENCE_CONFIG:
-                    capture = from_exilence(profit.parse_items(a['items']))
+                    capture = from_exilence(None if a.get('auto_items') is True else profit.parse_items(a['items']))
                     return {'session_id': profit.start(c, realm, league, a, now, capture=capture)}
             if a.get('tabs') and not STASH.status()['connected']:
                 raise ValueError('請先完成 PoE1 倉庫授權')
@@ -515,7 +552,7 @@ def profit_action(action, realm, league, a):
         sid = profit.integer(a['session_id'], 1)
         if action in ('pause', 'resume', 'end'):
             session = profit.session_row(c, sid, realm, league)
-            capture = (from_exilence(json.loads(session['items']))
+            capture = (from_exilence(None if session['item_mode'] == 'stash' else json.loads(session['items']))
                        if action == 'resume' and session['state'] == 'paused' and session['exilence_scope'] else None)
             profit.transition(c, realm, league, sid, action, now, discard=a.get('discard', False), capture=capture)
         elif action == 'snapshot':
@@ -526,11 +563,15 @@ def profit_action(action, realm, league, a):
             if session['exilence_scope']:
                 if session['state'] != 'running':
                     raise ValueError('請先繼續正在計時的場次')
-                capture = from_exilence(json.loads(session['items']))
+                capture = from_exilence(None if session['item_mode'] == 'stash' else json.loads(session['items']))
                 return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now,
                                                         'exilence', capture=capture)}
             source = 'csv' if 'csv' in a else 'manual'
-            return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source)}
+            csv_values = None
+            if source == 'csv' and session['item_mode'] == 'editable':
+                csv_values = profit.csv_items(a['csv'], item_catalog.resolver(local_item_names(realm), profit.item_id))
+            return {'snapshot_id': profit.snapshot(c, realm, league, sid, key, a, now, source,
+                                                    csv_values=csv_values)}
         elif action == 'review':
             profit.review(c, realm, league, sid, profit.integer(a['snapshot_id'], 1), a)
         else:
@@ -620,8 +661,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'error': '遊戲代號無效'}, 400)
         if url.path == '/data':
             return self.reply(dict(data(realm, league, query.get('quote', [''])[0],
-                                        query.get('item', [''])[0], query.get('history') != ['0']), csrf=CSRF))
+                                        query.get('item', [''])[0], query.get('history') != ['0'],
+                                        query.get('series') != ['0']), csrf=CSRF))
         try:
+            if url.path == '/item-names':
+                result = {}
+                try:
+                    result['items'] = local_item_names(realm)
+                except (ValueError, OSError):
+                    result.update(items=item_catalog.builtin(realm), warning='本機名稱檔無法使用，請重新匯入')
+                result['items'] = {ident: dict(zh=row['zh'], en=row['en'])
+                                   for ident, row in result['items'].items() if item_catalog.bilingual(row)}
+                return self.reply(result)
+            if url.path == '/item-names/status':
+                return self.reply(item_catalog.status(realm, storage_paths.private_root(), market_item_ids(realm)))
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:
@@ -673,10 +726,20 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not re.fullmatch(r'[0-9]{1,7}', lengths[0]):
                 return self.reply({'error': '資料大小無效'}, 400)
             n = int(lengths[0])
-            if not 0 < n <= 2_000_000:
+            identity_import = self.path == '/profit/exilence_reference'
+            limit = exilence_identity.MAX_REFERENCE if identity_import else 2_000_000
+            if not 0 < n <= limit:
                 return self.reply({'error': '資料大小無效'}, 413)
+            if identity_import:
+                reference = exilence_identity.install(storage_paths.private_root(), self.rfile.read(n))
+                ids = item_catalog.bundled_ids('poe1')
+                return self.reply(dict(eligible=reference.potential(ids), market_total=len(ids)))
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
+            if self.path == '/item-names/import':
+                result = item_catalog.install(realm, storage_paths.private_root(), a['english'],
+                                              a['traditional'], market_item_ids(realm))
+                return self.reply(result, 200 if result['saved'] else 422)
             if self.path == '/modules/import' and dashboard is not None:
                 return self.reply(dashboard.import_local(a.get('name'),realm,league,a.get('payload')))
             if self.path == '/storage':

@@ -67,6 +67,8 @@ class Capture:
     captured_ms: int
     scope: str
     values: dict
+    unmapped: int = 0
+    mapping: dict | None = None
 
 
 def authorize(action, table, column, database, context):
@@ -236,15 +238,20 @@ def decode_body(blob, scope, selected):
 
 
 def decode_identity(data):
-    values = {2: '', 3: '', 4: 0, 7: 0, 12: '', 13: False}
+    values = {2: '', 3: '', 4: 0, 5: '', 7: 0, 8: 0, 9: 0, 10: 0, 11: 0,
+              12: '', 13: False, 14: False, 15: False, 16: False, 18: False}
+    booleans = (13, 14, 15, 16, 18)
+    text_fields = (2, 3, 5, 12)
     for field, wire, value in fields(memoryview(data)):
-        if field in (2, 3, 12):
+        if field in text_fields:
             values[field] = wire_text(wire, value)
-        elif field in (4, 7, 13):
-            if wire != 0 or not 0 <= value <= 2**32-1 or field == 13 and value not in (0, 1):
+        elif field in values:
+            if wire != 0 or not 0 <= value <= 2**32-1 or field in booleans and value not in (0, 1):
                 raise ExilenceError('Exilence 道具識別資料不符')
-            values[field] = bool(value) if field == 13 else value
-    return tuple(values.values())
+            values[field] = bool(value) if field in booleans else value
+    signature = tuple(values[field] for field in (2, 3, 4, 7, 12, 13))
+    variant = any(values[field] for field in (8, 9, 10, 11, 14, 15, 16, 18))
+    return signature, values[5], variant
 
 
 def text_identity(key):
@@ -271,6 +278,24 @@ def read_identities(db, ids):
             raise ExilenceError('Exilence 快照缺少有效的道具定義')
         for ident, data in rows:
             yield ident, decode_identity(data)
+
+
+def match_definition(definition, explicit_ids, reference):
+    identity, icon, variant = definition
+    if len(explicit_ids) > 1:
+        return None, 'conflicting_mapping'
+    explicit = explicit_ids[0] if explicit_ids else None
+    if not reference:
+        if variant:
+            return None, 'variant_evidence'
+        return (explicit, None) if explicit else (None, 'reference_missing')
+    inferred, reason = reference.match(identity, icon, variant)
+    if inferred:
+        return (None, 'conflicting_mapping') if explicit and inferred != explicit else (inferred, None)
+    if reason == 'unknown_name' and explicit and explicit not in reference.by_id:
+        # An existing local exact mapping may cover definitions outside this export.
+        return explicit, None
+    return None, reason
 
 
 def absolute_file(raw):
@@ -434,12 +459,17 @@ class Adapter:
             raise ExilenceError('Exilence 道具識別不可對應多個 GGG ID')
         self.executable = absolute_file(config['executable']) if 'executable' in config else None
 
-    def capture(self, realm, league, items, at_ms):
+    def capture(self, realm, league, items, at_ms, extra=None, reference=None, *, legacy_scope=None):
         if realm != 'poe1' or league != self.league:
             raise ExilenceError('Exilence 快照僅供設定的 PoE1 聯盟')
         scoped = set(self.tabs)
-        configured = {self.items[item]: item for item in items if item in self.items}
-        if not configured:
+        lookup = {**(extra or {}), **self.items} if items is None else self.items
+        requested = sorted(lookup) if items is None else items
+        by_identity = defaultdict(list)
+        for item in requested:
+            if item in lookup:
+                by_identity[lookup[item]].append(item)
+        if not by_identity and not reference:
             raise ExilenceError('此場次沒有已對應 GGG ID 的 Exilence 道具')
         file = self.path.stat(follow_symlinks=False)
         with read_connection(self.path) as db:
@@ -466,21 +496,34 @@ class Adapter:
                 raise ExilenceError('Exilence 快照過舊或時間不一致，請等下一筆')
             counts = decode_body(blob, self.source_tabs, scoped)
             matched = defaultdict(list)
-            for numeric_id, identity in read_identities(db, list(counts)):
-                if identity in configured:
-                    matched[configured[identity]].append(counts[numeric_id])
+            reasons = Counter()
+            for numeric_id, definition in read_identities(db, list(counts)):
+                item, reason = match_definition(definition, by_identity.get(definition[0], []), reference)
+                if item is None:
+                    reasons[reason] += 1
+                else:
+                    matched[item].append(counts[numeric_id])
         # One definition per explicitly mapped item. Ambiguous or omitted rows
         # cannot prove a zero (beta.4 prefilters unpriced items).
         values = {item: {'quantity': entries[0]} for item, entries in matched.items() if len(entries) == 1}
+        for entries in matched.values():
+            if len(entries) > 1:
+                reasons['multiple_definitions'] += len(entries)
         if self.path.is_symlink() or not os.path.samestat(file, self.path.stat(follow_symlinks=False)):
             raise ExilenceError('Exilence 來源檔案已被替換，請重新啟動')
+        # Retain the original scope fingerprint for stored sessions. Previously
+        # inferred name-only aliases are excluded from matching, not the hash.
+        scope_lookup = {**legacy_scope, **lookup} if legacy_scope else lookup
+        scope_items = sorted(scope_lookup) if items is None else requested
         scope = hashlib.sha256(json.dumps([
             str(self.path), file.st_dev, file.st_ino, self.profile, self.league, sorted(scoped),
-            sorted((item, self.items.get(item)) for item in items),
+            sorted((item, scope_lookup.get(item)) for item in scope_items),
         ], ensure_ascii=False).encode()).hexdigest()
         if self.source_tabs != scoped:
             scope = hashlib.sha256((scope + ','.join(sorted(self.source_tabs))).encode()).hexdigest()
-        return Capture(ident, captured_ms, scope, values)
+        mapping = (dict(total=len(counts), matched=len(values), reasons=dict(reasons),
+                        reference=reference.revision if reference else None) if items is None else None)
+        return Capture(ident, captured_ms, scope, values, len(counts) - len(values) if mapping else 0, mapping)
 
     def preflight(self):
         compression()

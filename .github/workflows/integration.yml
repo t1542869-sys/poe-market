@@ -13,15 +13,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: python3 -m unittest test_stage_public test_collector test_cloud_publish market_tools.test_hourly radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback integration.test_integration
+      - run: python3 -m unittest test_stage_public test_collector test_cloud_publish market_tools.test_hourly market_tools.test_client_view local.test_item_catalog radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback integration.test_integration
       - run: python3 -m unittest test_local
         working-directory: local
       - name: Verify the optional Exilence adapter with synthetic data
         run: |
           python3 -m venv "$RUNNER_TEMP/exilence-test"
           "$RUNNER_TEMP/exilence-test/bin/python" -m pip install --only-binary=:all: -r local/requirements-exilence.txt
-          "$RUNNER_TEMP/exilence-test/bin/python" -m unittest local.test_exilence
-      - run: node local/test_profit_report.js && node --check local/modules.js && node --check local/dashboard.js && node --check local/profit.js
+          "$RUNNER_TEMP/exilence-test/bin/python" -m unittest local.test_exilence local.test_stash_workflows
+      - run: node local/test_profit_report.js && node --check local/modules.js && node --check local/dashboard.js && node --check local/profit.js && node --check local/item_names.js
   windows-synthetic:
     runs-on: windows-latest
     timeout-minutes: 8

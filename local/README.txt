@@ -40,8 +40,34 @@ Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
 3. Windows 先雙擊 INSTALL_EXILENCE_WINDOWS.bat，確認後會從 PyPI 安裝 zstandard 到目前使用者的獨立 Python 環境。以後雙擊 START_WINDOWS.bat 開啟 Analytics。macOS 或 Linux 可在目前 Python 環境執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt，再執行 python3 local/app.py --exilence --open。
 4. 在 Analytics 選擇與 Exilence 相同的 PoE1 聯盟。展開「刷圖收益快照」及「設定 Exilence CE 唯讀快照」，核對傳輸同意後讀取設定檔。預設會找標準安裝位置或上次設定的資料庫。非標準安裝可填本機 exilence-ce-ng.db 的絕對路徑。
 5. 從清單選取設定檔及要監控的倉庫頁。尚無快照時會使用頁碼呈現，完成一次快照可讀取頁名。若希望下次雙擊時也啟動 Exilence，填入已安裝且信任的執行檔絕對路徑；Windows 會先檢查同名程序。儲存後設定記在本機私人資料夾，請勿提交到 Git。遇到缺依賴、版本或資料庫問題時，Analytics 仍可使用其他來源。
-6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。內建確認的通貨為 Chaos Orb（C）、Divine Orb（D）、Exalted Orb、Orb of Alchemy、Orb of Alteration 與 Orb of Transmutation，對應 GGG 市場 ID，其他道具需有已核對的精準識別設定。介面顯示實際快照時間、操作時間及秒差。
+6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。系統帶入所選倉庫頁的已辨識道具與數量，後續快照也會納入新出現的道具。以「最近快照的倉庫數量」核對結果。未辨識的種類數、實際快照時間、操作時間及秒差會標示。新掉落若在上一筆快照缺列，期初數量仍是未知；已核對的可比部分可單獨顯示。
 7. Exilence 每五分鐘拍快照。Analytics 只在操作時讀取，允許最多八分鐘差距，包含三分鐘供正常請求與解碼延遲。較舊、未來或已使用快照會拒絕。休息後繼續須有一筆比暫停晚的快照。若結束時沒有更新快照，可確認略過尾段，歷史會保留未統計時間。
 8. 部分缺值時按可比道具數標示覆蓋，並在已核對的區間顯示已知部分估算。完整淨收益、收益率及策略重估沿用足額資料；缺列保持未知。範圍內耗材已反映於數量差，範圍外成本按一次扣除。
 
 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
+
+Exilence 道具身分參照
+
+- 在「設定 Exilence CE 唯讀快照」開啟 PoE1 身分參照來源，將可依法供個人、非商業本機使用的原始 base_items.min.json 另存，再按「匯入身分參照」。目前接受 SHA-256 4519986d3926981576ef584a907c73075e701534ca30869df7d6865a804a29f9，與雙語名稱來源的 PoE1 基底版本相同。程式只將必要的身分欄位存到私人目錄，來源及投影皆接受版本驗證。資料不隨程式分發。
+- 在開始場次前可按「檢查最新快照辨識」。分母是所選倉庫頁中實際出現在最新版快照的道具定義數。已識別數和未識別原因也會隨新快照保存在本機收益紀錄。若上游快照略過未估價道具，這些道具不在分母內。
+- 對可核對的精髓、碎片、命運卡及其他普通堆疊道具，使用快照名稱、類型文字、框型、遊戲圖示路徑與變體欄位比對完整 Metadata ID。只讀圖示路徑文字，無須下載圖示。同名且相同圖示、缺少有效圖示、變體或本機對照衝突均保留未知。已確認的既有明確對照仍適用於無參照時；參照中的疑義不會以名稱猜測。
+- 身分參照中可得到唯一特徵的樣本為 902/928 個已觀測 PoE1 行情 ID。該數字描述參照範圍。若新掉落首次出現，同一期初數量仍為未知；待相鄰快照均有可比數量及 GGG 行情才計入可比收益。
+
+雙語道具名稱及更新
+
+1. 展開首頁「雙語道具名稱」，選 PoE1 或 PoE2。用「英文來源」及「繁中來源」開啟建議版本，將依法可供個人、非商業本機使用的兩份原始 JSON 另存。PoE1 為 en.json 與 zh-Hant.json，PoE2 為 en.json 與 base_items.json。
+2. 選入兩份檔案，按「匯入名稱」，檢視完整中英文覆蓋筆數。另一代重複一次，最後按「重新整理並套用」。資料只有本機私人目錄內的 item-localizations-poe1.json 或 item-localizations-poe2.json。程式無須外部帳號，也不會上傳名稱檔或個人資料。
+3. 搜尋完整或部分繁中及英文。顯示名稱相同的道具保留獨立選項，以同名序號區分，可查看選項的完整 Metadata ID。CSV 同名衝突時請使用道具選單確認正確變體。PoE2 的選單包含無公開行情、但有完整名稱的基底；估價仍沿用既有規則。
+4. 有新遊戲版本時，先按「核對市場覆蓋」。程式會比對目前公開樣本與本機快取觀測到的 ID。若有缺口，可選入兩份較新的原始語言檔。覆蓋不足的更新會列出缺少雙語的 ID，保留原資料。程式記錄兩份檔案的 SHA-256 供版本比對。
+
+來源與驗收
+
+- PathOfExile_Translated 固定 ab5c6a714462f1a6428dad7270f7c8822acf3994，資料索引生成於 2026-11-20。PoE1 使用 dist/poe1/base_items/en.json 與 zh-Hant.json，PoE2 英文使用 dist/poe2/base_items/en.json。生成資料由 GGG 所有，程式的 MIT 授權未授予全量遊戲文字的再分發權。
+  https://github.com/gw1108/PathOfExile_Translated/tree/ab5c6a714462f1a6428dad7270f7c8822acf3994
+- PoE2 繁中使用 ackness 的 6587db723a8c6334953c2b8fd141900a8550427d，目標版本為 0.5.5.8 國際服，繁中基底名由既有語言包保留；該專案聲明未授予來源文字的新授權。全量檔由使用者自行合法取得，Analytics 僅在本機內合併。
+  https://github.com/ackness/poe2-zh-cn-stats/tree/6587db723a8c6334953c2b8fd141900a8550427d/inputs/locale-0.5.5.8
+  https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy
+- PoE1 的兩筆英文佔位已按確切 ID 與英文名稱核對為「開創者的崇高石」及「原始崇高石」。兩代資料按大小寫敏感的完整 ID 配對；文字可能因來源版本不同而改名，按新版檔重新匯入即可。
+  https://poedb.tw/tw/Originators_Exalted_Orb
+  https://poedb.tw/tw/Primordial_Exalted_Orb
+- 以公開資料提交 b0d6028 驗收，匯入後 PoE1 為 928/928、PoE2 為 664/664。目錄分別有 5,178 與 4,899 筆可用雙語名稱。維護者可在目前行情工作樹執行 python -m local.item_catalog --catalog-directory 私人目錄 --summary 核對覆蓋，省略 --summary 可列出缺口。使用 --ids 可更新 local/observed-items.json 的公開 ID 基準。全量名稱資料留在本機私人目錄。
