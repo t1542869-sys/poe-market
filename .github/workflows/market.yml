@@ -1,0 +1,60 @@
+name: PoE hourly market
+on:
+  schedule:
+    - cron: '12 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - collector.py
+      - test_collector.py
+      - local/**
+      - .github/workflows/market.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-collector
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test collector
+        run: python3 -m unittest test_collector
+      - name: Test local dashboard
+        working-directory: local
+        run: python3 -m unittest test_local
+
+  collect:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Collect public market data
+        id: collect
+        continue-on-error: true
+        run: python3 collector.py
+      - name: Save available hourly data
+        run: |
+          if [ ! -f market/manifest.json ]; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- market/
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update public market history'
+            git push origin HEAD:main
+          fi
+      - name: Report collector failure
+        if: steps.collect.outcome == 'failure'
+        run: exit 1
