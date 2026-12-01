@@ -710,6 +710,8 @@ def view(db, realm, league, include_history=True, before=None, before_trade=None
             valuation = json.loads(row['valuation'])
             record['valuation'] = {name: valuation[name] for name in ('state', 'total', 'comparable', 'net',
                                    'quantity', 'change', 'asset', 'external', 'inside_cost', 'outside_cost')}
+            if valuation.get('known_net') is not None:
+                record['valuation']['known_net'] = valuation['known_net']
         record['scope_key'] = scope_key(record)
         del record['items'], record['tabs']
         history.append(record)

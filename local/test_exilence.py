@@ -71,6 +71,16 @@ class ExilenceTests(unittest.TestCase):
                                ITEM: IDENTITY, MISSING: dict(IDENTITY, name='Never Seen'),
                            })
         self.adapter = exilence.Adapter(self.config)
+        connect = app.db
+
+        def track_connection():
+            connection = connect()
+            self.addCleanup(connection.close)
+            return connection
+
+        patcher = patch.object(app, 'db', side_effect=track_connection)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def put(self, n, ts, a=4, b=6, *, body=None, account='fixture-account'):
         ident = f'22222222-2222-7222-8222-{n:012x}'
@@ -147,7 +157,8 @@ class ExilenceTests(unittest.TestCase):
         with self.assertRaisesRegex(exilence.ExilenceError, '同意'):
             exilence.Adapter(dict(self.config, acknowledge_upload=False))
         adapter = exilence.Adapter(dict(self.config, executable=str(fake)))
-        with patch.dict(exilence.os.environ, {'PRIVATE_TOKEN': 'synthetic', 'PATH': '/fixture'}, clear=True):
+        with (patch.dict(exilence.os.environ, {'PRIVATE_TOKEN': 'synthetic', 'PATH': '/fixture'}, clear=True),
+              patch.object(exilence, 'windows_running', return_value=False)):
             adapter.launch(runner)
         self.assertEqual(runner.call_args.args, ([str(fake)],))
         self.assertEqual(runner.call_args.kwargs['env'], {'PATH': '/fixture'})
@@ -274,7 +285,9 @@ class ExilenceTests(unittest.TestCase):
                 report = profit.view(db, 'poe1', LEAGUE)
                 self.assertTrue(any(row['valuation']['state'] == 'discarded' and row['seconds'] == 10
                                     for row in report['history']))
-                self.assertEqual(profit.detail(db, 'poe1', LEAGUE, sid, saved)['valuation']['known_net'],170)
+                self.assertEqual(profit.detail(db, 'poe1', LEAGUE, sid, saved)['valuation']['known_net'], 170)
+                self.assertTrue(any(row['id'] == saved and row['valuation'].get('known_net') == 170
+                                    for row in report['history']))
 
 
 if __name__ == '__main__':

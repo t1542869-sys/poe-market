@@ -35,26 +35,13 @@ PoE1 官方倉庫授權
 
 Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
 
-- 先以合成資料驗收。使用真實帳號前，須明示接受 Exilence CE 的帳號授權及它向自身後端傳輸快照的行為。來源程式顯示單人模式亦會嘗試上傳。PoE Analytics 的適配器只連本機檔案，不讀取登入表、不呼叫私有網路 API，也不保存來源檔案或原始快照。
-- 取得核准後，在 Exilence CE 的 Settings → General 啟用 Auto snapshot，將間隔設為 5 分鐘。選用固定 PoE1 聯盟、倉庫範圍與設定檔；可將視窗最小化。程式自行管理快照時間，Analytics 只在開始、繼續或儲存時讀取已完成快照。若是同一筆、超過六分鐘或時間在未來，請等下一筆。區間以實際快照時間查既有 GGG 行情，遊玩計時以操作時間計算。
-- 在本機 Python 環境安裝一次選用依賴。從儲存庫根目錄執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt。
-- 在私人資料目錄（預設 ~/.poe-analytics/，亦可使用 POE_PRIVATE_ROOT）建立 exilence.json。以下為合成範例。用已確認的本機 beta.4 資料庫路徑、聯盟、設定檔 UUID、倉庫頁 ID 和道具對照替換。請勿將此設定檔或資料庫提交到 Git。此版本須手動確認道具對照，不猜測名稱或變體。
+1. 在使用者明確同意第三方傳輸後，才用真實帳號啟用 Exilence。beta.4 即使在單人模式，也會向自身服務嘗試上傳。Analytics 適配器只使用本機唯讀檔案，帳號登入表及憑證不在欄位白名單內。
+2. 安裝 Exilence CE v2.0.0-beta.4。在 Settings → General 開啟 Auto snapshot 並設為 5 分鐘，選擇 PoE1 聯盟、設定檔及倉庫範圍。可將 Exilence 最小化。
+3. Windows 先雙擊 INSTALL_EXILENCE_WINDOWS.bat，確認後會從 PyPI 安裝 zstandard 到目前使用者的獨立 Python 環境。以後雙擊 START_WINDOWS.bat 開啟 Analytics。macOS 或 Linux 可在目前 Python 環境執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt，再執行 python3 local/app.py --exilence --open。
+4. 在 Analytics 選擇與 Exilence 相同的 PoE1 聯盟。展開「刷圖收益快照」及「設定 Exilence CE 唯讀快照」，核對傳輸同意後讀取設定檔。預設會找標準安裝位置或上次設定的資料庫。非標準安裝可填本機 exilence-ce-ng.db 的絕對路徑。
+5. 從清單選取設定檔及要監控的倉庫頁。尚無快照時會使用頁碼呈現，完成一次快照可讀取頁名。若希望下次雙擊時也啟動 Exilence，填入已安裝且信任的執行檔絕對路徑；Windows 會先檢查同名程序。儲存後設定記在本機私人資料夾，請勿提交到 Git。遇到缺依賴、版本或資料庫問題時，Analytics 仍可使用其他來源。
+6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。內建確認的通貨為 Chaos Orb（C）、Divine Orb（D）、Exalted Orb、Orb of Alchemy、Orb of Alteration 與 Orb of Transmutation，對應 GGG 市場 ID，其他道具需有已核對的精準識別設定。介面顯示實際快照時間、操作時間及秒差。
+7. Exilence 每五分鐘拍快照。Analytics 只在操作時讀取，允許最多八分鐘差距，包含三分鐘供正常請求與解碼延遲。較舊、未來或已使用快照會拒絕。休息後繼續須有一筆比暫停晚的快照。若結束時沒有更新快照，可確認略過尾段，歷史會保留未統計時間。
+8. 部分缺值時按可比道具數標示覆蓋，並在已核對的區間顯示已知部分估算。完整淨收益、收益率及策略重估沿用足額資料；缺列保持未知。範圍內耗材已反映於數量差，範圍外成本按一次扣除。
 
-  {
-    "format": "v2.0.0-beta.4",
-    "acknowledge_upload": false,
-    "database": "/home/you/.local/share/com.exilence.exilence-ce-ng/exilence-ce-ng.db",
-    "profile_id": "11111111-1111-7111-8111-111111111111",
-    "league": "Fixture",
-    "tabs": ["aaaaaaaaaa"],
-    "items": {
-      "Metadata/Items/Currency/CurrencyFixture": {
-        "name": "Fixture Orb", "type_line": "Fixture Orb", "frame_type": 5,
-        "tier": 0, "variant": "", "corrupted": false
-      }
-    }
-  }
-
-- 核准上傳後才將 acknowledge_upload 設為 true。若要由同一指令啟動 Exilence CE，額外加入 executable 欄位，值為已安裝且信任的絕對路徑；若已先開啟 Exilence CE，可省略。Windows 的 JSON 路徑可用正斜線。執行 python3 local/app.py --exilence --open，然後在指定 PoE1 聯盟的刷圖收益勾選 Exilence CE。每行輸入一個已對應的 GGG 市場 ID，計價幣 C、D 亦可用完整 ID 來設定對照。啟動時可能顯示 Exilence CE 視窗，可自行最小化；Analytics 結束時會保留其程序。
-- Exilence CE beta.4 會依上游估價篩選部分道具。快照缺列或對照有歧義時顯示未知；全部未知會拒絕該筆。實際估值只用 Analytics 既有的 GGG 行情。PoE2 與其他聯盟仍可使用原有來源。一般啟動方式仍可照常使用。
-- 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
+格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
