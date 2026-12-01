@@ -1,0 +1,13 @@
+name: PoE adoption imports
+on:
+  pull_request:
+    paths: ['adoption/**', '.github/workflows/adoption.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 -m unittest adoption.test_catalog
