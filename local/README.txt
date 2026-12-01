@@ -40,8 +40,21 @@ Exilence CE v2.0.0-beta.4｜選用本機唯讀快照（PoE1）
 3. Windows 先雙擊 INSTALL_EXILENCE_WINDOWS.bat，確認後會從 PyPI 安裝 zstandard 到目前使用者的獨立 Python 環境。以後雙擊 START_WINDOWS.bat 開啟 Analytics。macOS 或 Linux 可在目前 Python 環境執行 python3 -m pip install --only-binary=:all: -r local/requirements-exilence.txt，再執行 python3 local/app.py --exilence --open。
 4. 在 Analytics 選擇與 Exilence 相同的 PoE1 聯盟。展開「刷圖收益快照」及「設定 Exilence CE 唯讀快照」，核對傳輸同意後讀取設定檔。預設會找標準安裝位置或上次設定的資料庫。非標準安裝可填本機 exilence-ce-ng.db 的絕對路徑。
 5. 從清單選取設定檔及要監控的倉庫頁。尚無快照時會使用頁碼呈現，完成一次快照可讀取頁名。若希望下次雙擊時也啟動 Exilence，填入已安裝且信任的執行檔絕對路徑；Windows 會先檢查同名程序。儲存後設定記在本機私人資料夾，請勿提交到 Git。遇到缺依賴、版本或資料庫問題時，Analytics 仍可使用其他來源。
-6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。內建確認的通貨為 Chaos Orb（C）、Divine Orb（D）、Exalted Orb、Orb of Alchemy、Orb of Alteration 與 Orb of Transmutation，對應 GGG 市場 ID，其他道具需有已核對的精準識別設定。介面顯示實際快照時間、操作時間及秒差。
+6. 勾選「以 Exilence CE 最新快照建立基準」再開始刷圖。系統帶入所選倉庫頁的已辨識道具與數量，後續快照也會納入新出現的道具。以「最近快照的倉庫數量」核對結果。未辨識的種類數、實際快照時間、操作時間及秒差會標示。新掉落若在上一筆快照缺列，期初數量仍是未知；已核對的可比部分可單獨顯示。
 7. Exilence 每五分鐘拍快照。Analytics 只在操作時讀取，允許最多八分鐘差距，包含三分鐘供正常請求與解碼延遲。較舊、未來或已使用快照會拒絕。休息後繼續須有一筆比暫停晚的快照。若結束時沒有更新快照，可確認略過尾段，歷史會保留未統計時間。
 8. 部分缺值時按可比道具數標示覆蓋，並在已核對的區間顯示已知部分估算。完整淨收益、收益率及策略重估沿用足額資料；缺列保持未知。範圍內耗材已反映於數量差，範圍外成本按一次扣除。
 
 格式依 beta.4 公開 SQLite 遷移及 protobuf 規格獨立實作。Exilence CE 原始碼採 AGPL-3.0，zstandard Python 依賴採 BSD-3-Clause。見 https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4 、https://github.com/exilence-ce/exilence-ce/blob/v2.0.0-beta.4/src-tauri/src/snapshot.rs#L700-L743 及 https://github.com/indygreg/python-zstandard/blob/0.25.0/LICENSE 。
+
+道具名稱與市場
+
+- 展開「市場量價、自選、流派與供需研究」，選「交易所行情」。可用繁中、英文、簡稱或原始 ID 搜尋，按 Enter 或「讀取」套用。分類、C／D、排序和整點可切換。按道具名稱才讀取 24 小時、3 天或 7 天圖表，價格和成交量共用 UTC 時軸。折算價會標示橋接幣；折算的成交量來自實際第一腿，折算成交總額留白。掛單仍在「獨立估價與掛單」。
+- PoE2 的收益可從道具清單選擇，不必輸入 ID。在場次中可帶入上一筆道具與數量，也可增減列。未知數量留白。快照會先使用既有 GGG 市價，缺價時才採用人工價格。CSV 支援 item,quantity，可加 price；item 可用唯一中英文名稱、簡稱或 GGG ID。新增或移除監控道具使當段相關數量不可比，避免將差額誤算為掉落或消耗。
+- 未核對名稱的道具以原始識別尾碼呈現，保留可搜尋及選擇。若取得可使用的精準中英文對照，可在私人目錄放入 item-names.json，重新載入頁面。此檔不會上傳或影響 GGG ID、倉庫計量及歷史紀錄。
+- 名稱檔需要 source（來源說明）、license（使用授權說明）、realms（poe1／poe2）。各遊戲以完整 GGG ID 作鍵，內容須有 en、zh，可加 aliases 字串陣列。PoE1 若有核對過的 Exilence beta.4 定義，可加 identity，其欄位為 name、type_line、frame_type、tier、variant、corrupted；符合單一精準身分時才匯入。僅供合成範例的格式如下。
+
+  {"source":"本機合成範例","license":"測試資料","realms":{"poe2":{"Metadata/Items/Currency/Example":{"en":"Example Orb","zh":"範例石","aliases":["example"]}}}}
+
+- 以 python -m local.item_catalog 產生觀測覆蓋與逐 ID 缺口；--catalog-directory 可指定已有授權名稱檔的私人目錄。維護者可用 --ids 匯出更新過的 GGG ID 清單。比對依照 GGG 的公開 Currency Exchange 檔案。GGG Data Exports 未提供全量雙語道具映射；RePoE 將其程式授權與 GGG 所有的生成資料分開說明。本版包含個別通用名稱，完整名稱及圖示需有可確認授權的資料來源。
+  https://www.pathofexile.com/developer/docs/data
+  https://github.com/brather1ng/RePoE/blob/master/LICENSE.md

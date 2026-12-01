@@ -273,7 +273,7 @@
     if (!current()) return;
     if (!data.event) throw Error(statusText[data.status] || data.status);
     const event = data.event, hypothesis = event.hypothesis;
-    showDetail(event.item_id);
+    showDetail(name(event.item_id));
     const quote = event.quote_id.endsWith('/CurrencyModValues') ? 'D' : 'C';
     details.append(
       node('p', '4h 價變 ' + percent(event.changes_pct?.['4']) + ' ｜ 24h 價變 ' +
@@ -295,7 +295,7 @@
       for (const contrary of candidate.counter || []) more.append(node('p', '反證 ' + contrary));
     }
     for (const ref of event.support || []) {
-      const proof = node('p', '支持證據 ' + (ref.evidence || ref.item_id || ref.source_type) + ' ／ ');
+      const proof = node('p', '支持證據 ' + (ref.evidence || (ref.item_id && name(ref.item_id)) || ref.source_type) + ' ／ ');
       proof.append(source(ref.url, '查看來源（' + time(ref.observed_at) + '）'));
       more.append(proof);
     }

@@ -5,7 +5,10 @@ const ItemNames = (() => {
   const pending = new Map();
   const observed = new Map();
   const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
-  const get = (realm, id) => tables.get(realm)?.[id];
+  const get = (realm, id) => {
+    const table = tables.get(realm);
+    return table && Object.hasOwn(table, id) ? table[id] : undefined;
+  };
   const label = (realm, id) => {
     const row = get(realm, id);
     return row ? row.zh + ' · ' + row.en : String(id ?? '').split('/').pop();

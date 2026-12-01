@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from local import app, item_catalog, profit
 from local.exilence import Capture
@@ -16,10 +16,9 @@ class StashWorkflowTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        for target, value in [('DB', Path(root.name) / 'analytics.sqlite3')]:
-            patcher = patch.object(app, target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        database = patch.object(app, 'DB', Path(root.name) / 'analytics.sqlite3')
+        database.start()
+        self.addCleanup(database.stop)
         clock = patch.object(app.time, 'time', return_value=NOW)
         self.clock = clock.start()
         self.addCleanup(clock.stop)
@@ -37,7 +36,6 @@ class StashWorkflowTests(unittest.TestCase):
         first = Capture('one', NOW*1000, 'fixed-stash-scope', {CHAOS:{'quantity':10}})
         second = Capture('two', (NOW+10)*1000, 'fixed-stash-scope',
                          {CHAOS:{'quantity':12}, DIVINE:{'quantity':1}}, 1)
-        from unittest.mock import Mock
         adapter = Mock(capture=Mock(side_effect=[first, second]))
         with (patch.object(app, 'EXILENCE', adapter),
               patch.object(app, 'local_item_names', return_value=item_catalog.builtin('poe1'))):
@@ -72,3 +70,17 @@ class StashWorkflowTests(unittest.TestCase):
             self.assertNotIn(DIVINE,latest['items'])
             self.assertIsNone(latest['valuation']['net'])
             self.assertEqual(latest['valuation']['known_net'],2)
+
+    def test_schema_update_keeps_existing_private_snapshots_byte_for_byte(self):
+        sid = self.start('poe2')
+        snapshot = self.save('poe2', sid, 'baseline', values={CHAOS:{'quantity':10}})
+        with closing(app.db()) as db, db:
+            original = tuple(db.execute('SELECT * FROM profit_snapshots WHERE id=?',(snapshot,)).fetchone())
+            items = profit.saved_items(db, snapshot)
+            db.execute('ALTER TABLE profit_sessions DROP COLUMN item_mode')
+            db.execute('PRAGMA user_version=3')
+        app.init()
+        with closing(app.db()) as db:
+            self.assertEqual(profit.session_row(db,sid,'poe2','Fixture')['item_mode'],'fixed')
+            self.assertEqual(tuple(db.execute('SELECT * FROM profit_snapshots WHERE id=?',(snapshot,)).fetchone()),original)
+            self.assertEqual(profit.saved_items(db, snapshot), items)
