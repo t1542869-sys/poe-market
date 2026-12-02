@@ -6,10 +6,13 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 import urllib.response
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +21,45 @@ import public_cache
 import safe_http
 import storage_paths
 class Tests(unittest.TestCase):
+    def test_cloud_cursor_can_commit_while_context_waits_for_public_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'DB', Path(tmp) / 'db.sqlite'):
+            app.init()
+            connect = app.db
+            connected, read, query = (threading.Event() for _ in range(3))
+
+            def reader_connection():
+                conn = connect()
+                conn.execute('PRAGMA busy_timeout=2500')
+                conn.set_trace_callback(lambda sql: query.set() if 'SELECT' in sql and 'league' in sql else None)
+                connected.set()
+                if not read.wait(3):
+                    conn.close()
+                    raise TimeoutError('Writer did not release the read gate')
+                return conn
+
+            with ThreadPoolExecutor(max_workers=1) as pool, closing(connect()) as writer, \
+                    patch.object(app, 'db', reader_connection):
+                pending = pool.submit(app.data, 'poe2', 'Test', '', '', view='context')
+                try:
+                    self.assertTrue(connected.wait(3))
+                    writer.execute('PRAGMA busy_timeout=600')
+                    writer.execute('PRAGMA public_market.cache_size=4')
+                    with writer:
+                        # Force a cache spill so the public file is exclusively locked before commit.
+                        writer.execute('BEGIN')
+                        writer.execute("INSERT INTO public_market.report_objects VALUES "
+                                       "('test/repo','test',NULL,1,1,zeroblob(2000000))")
+                        with closing(sqlite3.connect(public_cache.path_for(app.DB), timeout=0)) as probe:
+                            with self.assertRaisesRegex(sqlite3.OperationalError, 'locked'):
+                                probe.execute('SELECT COUNT(*) FROM market').fetchone()
+                        read.set()
+                        self.assertTrue(query.wait(3))
+                        time.sleep(.07)
+                        writer.execute("INSERT INTO main.config VALUES ('enabled_poe2','1')")
+                    self.assertTrue(pending.result(timeout=3)['enabled'])
+                finally:
+                    read.set()
+
     def test_data(self):
         with tempfile.TemporaryDirectory() as t,patch.object(app,'DB',Path(t)/'db.sqlite'):
             app.init();h=1800000000;h-=h%3600

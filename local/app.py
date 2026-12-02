@@ -359,10 +359,13 @@ def integer(value, minimum=0, maximum=2**53 - 1):
 
 
 def data(realm,league,quote,item,include_history=True,include_series=True,view=''):
-    with db() as c:
-        leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION '
-                                        "SELECT league FROM builds WHERE realm=? AND realm='poe1' ORDER BY league",
-                                        (realm,realm))]
+    with closing(db()) as c:
+        # Sync writes the public cache before its private cursor. Separate read statements
+        # let readers wait for the public cache without holding a private read lock.
+        leagues = {r[0] for r in c.execute('SELECT DISTINCT league FROM public_market.market WHERE realm=?', (realm,))}
+        if realm == 'poe1':
+            leagues.update(r[0] for r in c.execute('SELECT DISTINCT league FROM main.builds WHERE realm=?', (realm,)))
+        leagues = sorted(leagues)
         if not league and leagues:
             active = c.execute('SELECT league FROM market WHERE realm=? GROUP BY league '
                                'ORDER BY MAX(hour) DESC, COUNT(*) DESC, league LIMIT 1', (realm,)).fetchone()
