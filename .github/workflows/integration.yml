@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: python3 -m unittest test_stage_public test_collector test_cloud_publish market_tools.test_hourly market_tools.test_client_view local.test_item_catalog radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback integration.test_integration
+      - run: python3 -m unittest test_stage_public test_collector test_cloud_publish market_tools.test_hourly market_tools.test_client_view local.test_item_catalog radar.test_monitor adoption.test_catalog analysis.test_engine analysis.test_feedback analysis.test_audit_holdout integration.test_integration
       - run: python3 -m unittest test_local
         working-directory: local
       - run: for file in local/*.js; do node --check "$file" || exit; done

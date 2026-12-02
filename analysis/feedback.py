@@ -86,6 +86,18 @@ def loss(rows, weights):
                for r in rows)/len(rows)
 
 
+def temporal_split(rows):
+    pivot = rows[len(rows)*2//3]['as_of']
+    train = [row for row in rows if row['matured_at'] + HOUR < pivot]
+    holdout = [row for row in rows if row['as_of'] >= pivot]
+    return pivot, train, holdout
+
+
+def eligible_labels(cache, now):
+    return sorted((row for row in cache if now-21*DAY <= row['as_of'] < row['matured_at'] <= now),
+                  key=lambda row: (row['as_of'], row['id']))
+
+
 def evaluate_daily(state, now, min_samples=30):
     day=now//DAY
     if state['last_evaluation_day'] == day:
@@ -93,8 +105,7 @@ def evaluate_daily(state, now, min_samples=30):
     state['last_evaluation_day']=day
     changes=[]
     for scope, cache in sorted(state['labels'].items()):
-        rows=sorted((r for r in cache if now-21*DAY<=r['as_of'] and r['as_of']<r['matured_at']<=now),
-                    key=lambda r:(r['as_of'],r['id']))
+        rows = eligible_labels(cache, now)
         state['labels'][scope]=rows
         incumbent=state['active'].get(scope)
         if incumbent:
@@ -107,9 +118,7 @@ def evaluate_daily(state, now, min_samples=30):
                 continue
         if len(rows)<2*min_samples:
             continue
-        pivot=rows[len(rows)*2//3]['as_of']
-        train=[r for r in rows if r['matured_at']+HOUR<pivot]
-        test=[r for r in rows if r['as_of']>=pivot]
+        pivot, train, test = temporal_split(rows)
         if min(len(train),len(test))<min_samples:
             continue
         baseline=incumbent['weights'] if incumbent else PRIOR

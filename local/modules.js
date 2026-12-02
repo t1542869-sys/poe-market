@@ -330,11 +330,11 @@
     showDetail(name(event.item_id));
     const quote = event.quote_id.endsWith('/CurrencyModValues') ? 'D' : 'C';
     details.append(
-      node('p', '4h 價變 ' + percent(event.changes_pct?.['4']) + ' ｜ 24h 價變 ' +
+      node('p', '成交觀察 ｜ 4h 價變 ' + percent(event.changes_pct?.['4']) + ' ｜ 24h 價變 ' +
         percent(event.changes_pct?.['24']) + ' ｜ 成交量 ' + fmt(event.units?.item) +
         ' ｜ 相對量 ' + fmt(event.signal_inputs?.relative_volume)),
-      node('p', '可能原因 ' + (hypothesis?.description || '未知，待研究')),
-      node('p', '後續觀察 ' + (hypothesis?.observe || event.observations_next?.[0] || '未知')),
+      node('p', '待驗證關聯 ｜ ' + (hypothesis?.description || '未知，待研究')),
+      node('p', '後續觀察 ｜ ' + (hypothesis?.observe || event.observations_next?.[0] || '未知')),
       node('p', '證據強度 ' + (hypothesis?.confidence || '目前無充分證據') + ' ｜ 資料品質 ' + event.quality)
     );
 
@@ -351,6 +351,10 @@
     for (const ref of event.support || []) {
       const proof = node('p', '支持證據 ' + (ref.evidence || (ref.item_id && name(ref.item_id)) || ref.source_type) + ' ／ ');
       proof.append(source(ref.url, '查看來源（' + time(ref.observed_at) + '）'));
+      if (Number.isFinite(ref.observed_at) && Number.isFinite(event.observed_at)) {
+        proof.append(node('span', ' ｜ 觀測時間差（市場－證據） ' +
+          fmt((event.observed_at - ref.observed_at) / 3600, 1) + 'h'));
+      }
       more.append(proof);
     }
     if (event.relationship_edges?.length) {
@@ -371,7 +375,7 @@
           'GGG 固定來源'), node('br', ''));
       }
     }
-    const backtest = node('p', '權重 ' + event.weight_state + ' ｜ ' +
+    const backtest = node('p', '模型推論與事後查核 ｜ 權重 ' + event.weight_state + ' ｜ ' +
       Object.entries(event.forecasts || {}).map(([horizon, forecast]) => horizon + 'h ' + forecast.status).join('／'));
     const outcomes = document.createElement('div');
     more.append(backtest, outcomes);
