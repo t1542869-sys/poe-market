@@ -8,6 +8,7 @@ import time
 
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
+from integration import prices
 from integration.reader import LICENSED_REPO, decoder, local_fixture, remote, report
 from local import item_catalog
 from local.safe_http import read_limited
@@ -60,7 +61,8 @@ def equipment_cost(path, guide, realm, league, now):
     """Estimate the required equipment from explicit, exact same-league listing keys."""
     required = {(compact([claim['id'], claim.get('variant')]), compact(claim.get('slot'))): claim
                 for claim in guide['claims'] if claim['role'] == 'required' and claim['kind'] in ('unique', 'rare')}
-    prices = {key: [] for key, _ in required}
+    prices = {key: [] for (key, _), claim in required.items()
+              if claim['kind'] == 'unique' and type(claim.get('variant')) is dict}
     has_local_listings = path.is_file()
     if required and has_local_listings:
         with closing(open_series(path)) as store:
@@ -81,12 +83,14 @@ def equipment_cost(path, guide, realm, league, now):
                         prices[key].append((price, stamp))
     rows = []
     for (key, _), claim in required.items():
-        matches = prices[key]
+        matches = prices.get(key, [])
         price, stamp = matches[0] if len(matches) == 1 else (None, None)
         if price is not None:
             state = 'priced'
         elif not has_local_listings:
             state = 'no_local_listings'
+        elif claim['kind'] == 'rare':
+            state = 'rare_profile_unavailable'
         elif len(matches) > 1:
             state = 'ambiguous'
         elif claim.get('variant') is None:
@@ -107,6 +111,9 @@ def load(db, name, realm, league, query, repo=None, now=None):
     root=private_root()
     def public(path):
         return report(db,repo,path,fetcher(),now)
+
+    if name == 'price':
+        return prices.quote(db, root/'economy.sqlite3', realm, league, query, now)
 
     if name=='health':
         return dict(rows=cached_health(db,repo,realm,runtime_state(root),now))
@@ -239,7 +246,15 @@ def load(db, name, realm, league, query, repo=None, now=None):
                 guide = next((row for row in guides if row['id'] == query['guide']), None)
                 if guide is None:
                     raise ValueError('攻略未取得或遊戲／聯盟不符')
-                return equipment_cost(root/'economy.sqlite3', guide, realm, league, now)
+                result = equipment_cost(root/'economy.sqlite3', guide, realm, league, now)
+                materials = sorted({claim['id'] for claim in guide['claims']
+                                    if claim['kind'] == 'material' and item_catalog.valid_id(claim['id'])})
+                result['materials'] = [
+                    prices.quote(db, root/'economy.sqlite3', realm, league, {'item': item}, now)
+                    for item in materials[:30]
+                ]
+                result['material_count'] = len(materials)
+                return result
             return dict(status=state.get('radar',{}).get('status','not_configured'),
                         videos=snapshots(store,now,realm), guides=guides)
     if name=='research':

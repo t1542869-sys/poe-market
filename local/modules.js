@@ -277,31 +277,45 @@
     details.append(cost);
     const result = await get('radar', {guide: guide.id});
     if (revision !== state.read || !cost.isConnected || !active()) return;
-    if (!result.total) {
-      cost.textContent = '攻略未明列必要裝備，整套造價未知。';
-      return;
-    }
-    cost.textContent = '掛牌估價覆蓋 ' + result.coverage + '／' + result.total + ' 項 ｜ 已知小計 ' +
+    cost.textContent = !result.total ? '攻略未明列必要裝備，整套造價未知。' : '掛牌估價覆蓋 ' + result.coverage + '／' + result.total + ' 項 ｜ 已知小計 ' +
       (result.subtotal == null ? '未知' : fmt(result.subtotal) + ' C') +
       ' ｜ 整套造價未知。此小計僅含同聯盟、同道具及同變體的掛牌估價，材料、製作與實際成交成本仍待資料。';
     const priceStates = {
       priced: '掛牌估價', no_local_listings: '尚無本機掛牌資料', ambiguous: '多筆估價無法唯一核對',
       unspecified_variant: '攻略缺少變體', no_exact_listing: '無同聯盟與變體的掛牌估價',
+      rare_profile_unavailable: '缺乏相符的基底、物品等級與詞綴階級估價',
     };
     const listings = document.createElement('div');
     makeTable(listings, ['裝備', '部位', '變體', '掛牌估價 C', '資料狀態', '觀測時間'], result.rows.map(row => [
       reference(row.item), row.slot, row.variant ? JSON.stringify(row.variant) : '未知',
       row.price == null ? '未知' : fmt(row.price), priceStates[row.state], time(row.observed_at),
     ]));
-    details.append(listings);
+    if (result.total) details.append(listings);
+    if (result.materials?.length) {
+      const materials = document.createElement('div');
+      makeTable(materials, ['製作材料', 'GGG 直接成交均價 C', '相較 24h 前', '成交量', '狀態及時間'],
+        result.materials.map(row => [name(row.item_id), fmt(row.price, 6), percent(row.change24), fmt(row.units),
+          ({direct: '最新完整小時', older_cached_hour: '較早快取', zero_trades: '零成交',
+            unreported: '未回報', missing_hour: '缺檔'})[row.quality] + ' ｜ ' + time(row.observed_at)]));
+      materials.prepend(node('p', '攻略明列的製作材料（' + result.materials.length + '／' + result.material_count + '）'));
+      details.append(materials);
+    }
   }
 
+  let radarData;
   function radar(data) {
+    radarData = data;
     describe(data);
+    const filter = $('moduleGuideSearch').value.trim().toLowerCase();
+    const kind = $('moduleGuideKind').value;
+    const guides = data.guides.filter(guide => !filter || (kind === 'build' ? [guide.build] :
+      guide.claims.filter(claim => claim.kind === kind || kind === 'skill' && claim.kind === 'gem')
+        .flatMap(claim => [claim.id, reference(claim.id)]))
+      .some(value => String(value).toLowerCase().includes(filter)));
     makeTable(rows,['類別','標題或流派','發布時間','取得時間','資料','來源'], [
-      ...data.videos.map(row=>['YouTube 原始資料',row.title,time(row.published_at),time(row.observed_at),
+      ...(!filter ? data.videos : []).map(row=>['YouTube 原始資料',row.title,time(row.published_at),time(row.observed_at),
                               '原始觀看數 '+pretty(row.original_views),source(row.source_url,'影片')]),
-      ...data.guides.map(row=>['合法攻略',button(row.build,()=>guideDetail(row)),time(row.published_at),time(row.available_at),
+      ...guides.map(row=>['合法攻略',button(row.build,()=>guideDetail(row)),time(row.published_at),time(row.available_at),
                               row.evidence,source(row.source_url,'證據')]),
     ]);
   }
@@ -395,6 +409,8 @@
     $('moduleFilters').hidden=selected!=='market';
     $('moduleWatch').hidden=route!=='watch';
     $('moduleEstimateFilter').hidden=true;
+    radarData = null;
+    $('moduleGuideFilter').hidden = selected !== 'radar';
     $('moduleImport').hidden=!['adoption','radar'].includes(selected);
     const params={};
     if(selected==='market') {
@@ -499,6 +515,9 @@
       overviewResearch();
     } else if (page === 'settings') loadHealth();
     else if (!sameView || $('moduleName').value === 'market') refresh();
+  };
+  $('moduleGuideSearch').oninput = $('moduleGuideKind').onchange = () => {
+    if (radarData) radar(radarData);
   };
   $('moduleName').onchange=()=>{state.offset=0;refresh();};
   $('moduleLoad').onclick=()=>{state.offset=0;refresh();};

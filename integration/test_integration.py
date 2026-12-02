@@ -165,10 +165,35 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(2,3,16))
             self.assertEqual(estimate['source_type'],'listing_estimate')
             self.assertEqual([row['state'] for row in estimate['rows']],
-                             ['priced','priced','unspecified_variant'])
+                             ['priced','priced','rare_profile_unavailable'])
+            query = {'item':'id','source':'listing_estimate','variant':json.dumps(variant)}
+            listing = dashboard.load(db,'price','poe1','L',query,now=now)
+            self.assertEqual((listing['price'],listing['quality']),(8,'listing_estimate'))
+            for key, value in [('item_level','82'), ('affixes','[{"id":"test","tier":1}]'), ('kind','rare')]:
+                unknown = dashboard.load(db,'price','poe1','L',dict(query, **{key:value}),now=now)
+                self.assertIsNone(unknown['price'])
+                self.assertEqual(unknown['quality'],'rare_profile_unavailable')
             self.assertIsNone(estimate['rows'][2]['price'])
             with self.assertRaises(ValueError):
                 dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)
+
+    def test_price_query_direct_market_and_as_of_isolation(self):
+        now = NOW + 3600
+        coin = app.market_data.COINS['C']
+        item = 'Metadata/Items/Fixture/Material'
+        app.ingest('poe1', NOW, {'markets': [
+            {'league':'L','market_pair':[item, coin],'volume_traded':{item:3,coin:15}},
+        ]})
+        app.ingest('poe1', NOW+3600, {'markets': [
+            {'league':'L','market_pair':[item, coin],'volume_traded':{item:3,coin:90}},
+        ]})
+        with app.db() as db:
+            data = dashboard.load(db,'price','poe1','L',{'item':item},now=now)
+            self.assertEqual((data['price'],data['observed_at'],data['quality']),(5,NOW,'direct'))
+            self.assertIsNone(dashboard.load(db,'price','poe1','Other',{'item':item},now=now)['price'])
+            self.assertIsNone(dashboard.load(db,'price','poe2','L',{'item':item},now=now)['price'])
+            with self.assertRaises(ValueError):
+                dashboard.load(db,'price','poe1','L',{'item':item,'as_of':str(now+1)},now=now)
 
     def test_private_estimates_never_enter_public_cache(self):
         self.private.mkdir()

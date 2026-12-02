@@ -48,3 +48,9 @@
 | PoE2 Forge | 建置與交易查價工具的資源刷新引用 poe2db.tw。另有同名近似的 Build Forge 可轉換 PoB 至官方 `.build`。兩者未提供兩代可授權的玩家採用率歷史。[PoE2 Forge](https://github.com/cboyd421-max/poe2-forge) · [Build Forge](https://github.com/chesler410/poe2-build-forge) |
 
 沿用合法樣本匯入、授權收件匣、Build Radar 與攻略證據。既有採用率保存遊戲、聯盟、版本、樣本群、觀測時間、分母及來源；有歷史同群樣本才能算百分點變化。沒有足以覆蓋玩家母體、具可再使用授權並明定頻率的來源，暫無全體採用率排程。個別建置提供物品等級、基底或詞綴時可做查價身分參考，缺欄保留未知。
+
+## P4 流派裝備價格與唯讀查詢
+
+Build Radar 可在本機合法攻略中依流派、昇華或技能搜尋。攻略依來源展示基底、詞綴、變體及角色，再分開呈現掛牌小計和明列材料的 GGG 直接成交。材料表顯示觀測時間、較早快取／零成交／缺漏及可比的 24 小時變化。傳奇歷史沿用裝備估價模組的已配置資料。使用率仍按原始授權樣本的群組、分母和日期呈現；未明確關聯至某流派的裝備比例保持未知。
+
+唯讀本機查詢使用 `GET /modules?name=price&realm=poe1&league=...&item=...&coin=C`。支援選用 `as_of`、`source=exchange_trade|listing_estimate`、JSON `variant`、`affixes`、`item_level`、`base` 及 `kind`。結果含精確 ID、遊戲、聯盟、資料時間、來源、口徑與品質。只讀現有快取，保留將來介接空間。測試確認跨遊戲、跨聯盟、歷史截止與同變體隔離。未有可按基底、物品等級和詞綴階級精確核對的稀有裝備來源，該類查價回傳未知，整套造價仍未估出。

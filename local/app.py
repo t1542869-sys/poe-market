@@ -493,7 +493,8 @@ class Handler(BaseHTTPRequestHandler):
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:
                     result=dashboard.load(c,options.get('name'),realm,league,options,config('cloud_repo'))
-                    public_cache.prune(c,int(time.time()))
+                    if options.get('name') != 'price':
+                        public_cache.prune(c,int(time.time()))
                 return self.reply(result)
             if url.path == '/exchange':
                 with db() as c:

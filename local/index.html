@@ -141,6 +141,12 @@
     <div id="moduleWatchRows"></div>
   </details>
   <div id="moduleEstimateFilter" hidden><label>估價範圍 <select id="moduleScope"></select></label></div>
+  <div id="moduleGuideFilter" hidden>
+    <label>查找攻略 <select id="moduleGuideKind">
+      <option value="build">流派</option><option value="ascendancy">昇華</option><option value="skill">主要技能</option>
+    </select></label>
+    <label>搜尋 <input type="search" id="moduleGuideSearch"></label>
+  </div>
   <div id="moduleImport" hidden>
     <label>合法資料檔 <input id="moduleFile" type="file" accept=".json"></label>
     <button id="moduleImportSave">匯入本機</button>
