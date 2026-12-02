@@ -307,7 +307,8 @@
       makeTable(materials, ['製作材料', 'GGG 直接成交均價 C', '相較 24h 前', '成交量', '狀態及時間'],
         result.materials.map(row => [name(row.item_id), fmt(row.price, 6), percent(row.change24), fmt(row.units),
           ({direct: '最新完整小時', older_cached_hour: '較早快取', zero_trades: '零成交',
-            unreported: '未回報', missing_hour: '缺檔'})[row.quality] + ' ｜ ' + time(row.observed_at)]));
+            incomplete_volume: '成交量缺漏或不一致', unreported: '未回報',
+            missing_hour: '缺檔'})[row.quality] + ' ｜ ' + time(row.observed_at)]));
       materials.prepend(node('p', '攻略明列的製作材料（' + result.materials.length + '／' + result.material_count + '）'));
       details.append(materials);
     }

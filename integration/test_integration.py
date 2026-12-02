@@ -206,6 +206,87 @@ class IntegrationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dashboard.load(db,'price','poe1','L',{'item':item,'as_of':str(now+1)},now=now)
 
+    def test_listing_price_uses_retained_variant_observation_at_cutoff(self):
+        self.private.mkdir()
+        hour = app.market_data.HOUR
+        variant = dict(variant='A', corrupted=None, links=None, gemLevel=None, gemQuality=None)
+        alternate = dict(variant, variant='B')
+
+        def line(name, price):
+            return dict(id='one', name='Fixture', variant=name, chaosValue=price)
+
+        def snapshot(store, league, t, lines, realm='poe1'):
+            category = 'UniqueWeapon' if realm == 'poe1' else 'UniqueWeapons'
+            return observe(store, realm, league, category, t,
+                           fetch=lambda *_: ({'lines': lines}, str(t)))
+
+        with open_series(self.private/'economy.sqlite3') as store:
+            snapshot(store, 'L', NOW, [line('A', 8), line('B', 4)])
+            snapshot(store, 'L', NOW+hour, [line('A', 12), line('B', 4)])
+            repeated = snapshot(store, 'L', NOW+2*hour, [line('A', 12), line('B', 4)])
+            self.assertEqual((repeated['observed_at'], repeated['changed']), (NOW+2*hour, 0))
+            snapshot(store, 'L', NOW+3*hour, [line('B', 4)])
+            snapshot(store, 'Other', NOW, [line('A', 999)])
+            snapshot(store, 'L', NOW, [line('A', 9999)], realm='poe2')
+
+        with app.db() as db:
+            def quote(cutoff, identity=variant, league='L', realm='poe1'):
+                return dashboard.load(db, 'price', realm, league, {
+                    'item':'one', 'source':'listing_estimate', 'variant':json.dumps(identity),
+                    'as_of':str(cutoff),
+                }, now=NOW+4*hour)
+
+            for cutoff, price, observed in [
+                (NOW-1, None, None),
+                (NOW, 8, NOW),
+                (NOW+hour-1, 8, NOW),
+                (NOW+hour, 12, NOW+hour),
+                (NOW+2*hour, 12, NOW+hour),
+                (NOW+3*hour-1, 12, NOW+hour),
+                (NOW+3*hour, None, None),
+                (NOW+4*hour, None, None),
+            ]:
+                with self.subTest(cutoff=cutoff):
+                    result = quote(cutoff)
+                    self.assertEqual((result['price'], result['observed_at']), (price, observed))
+                    self.assertEqual(result['quality'], 'no_exact_listing' if price is None else 'listing_estimate')
+            self.assertEqual((quote(NOW+4*hour, alternate)['price'],
+                              quote(NOW+4*hour, alternate)['observed_at']), (4, NOW))
+            self.assertEqual(quote(NOW, league='Other')['price'], 999)
+            self.assertEqual(quote(NOW, realm='poe2')['price'], 9999)
+            self.assertIsNone(quote(NOW, league='Unknown')['price'])
+
+    def test_market_price_distinguishes_incomplete_and_confirmed_zero_volume(self):
+        coin = app.market_data.COINS['C']
+        cases = {
+            'missing-item-side': (None, 7, 'incomplete_volume'),
+            'missing-quote-side': (3, None, 'incomplete_volume'),
+            'zero-and-missing': (0, None, 'incomplete_volume'),
+            'both-missing': (None, None, 'incomplete_volume'),
+            'one-sided-zero': (3, 0, 'incomplete_volume'),
+            'zero-with-positive-quote': (0, 7, 'incomplete_volume'),
+            'both-zero': (0, 0, 'zero_trades'),
+        }
+        app.ingest('poe1', NOW, {'markets': []})
+        later = NOW + 24*3600
+        app.ingest('poe1', later, {'markets': [
+            {'league':'L', 'market_pair':['one-sided-zero', coin], 'volume_traded':{'one-sided-zero':2, coin:6}},
+        ]})
+        with app.db() as db:
+            db.executemany("""
+                INSERT INTO public_market.market(realm,league,hour,item,quote,units,quote_units)
+                VALUES ('poe1','L',?,?,?,?,?)
+            """, [(NOW, item, coin, units, amount) for item, (units, amount, _) in cases.items()])
+            for item, (units, amount, state) in cases.items():
+                with self.subTest(item=item):
+                    result = dashboard.load(db, 'price', 'poe1', 'L', {'item':item}, now=NOW+3600)
+                    self.assertEqual((result['quality'], result['price']), (state, None))
+                    self.assertEqual((result['units'], result['quote_units']), (units, amount))
+            missing = dashboard.load(db, 'price', 'poe1', 'L', {'item':'unreported'}, now=NOW+3600)
+            self.assertEqual(missing['quality'], 'unreported')
+            current = dashboard.load(db, 'price', 'poe1', 'L', {'item':'one-sided-zero'}, now=later+3600)
+            self.assertEqual((current['quality'], current['price'], current['change24']), ('direct', 3, None))
+
     def test_private_estimates_never_enter_public_cache(self):
         self.private.mkdir()
         with open_series(self.private/'economy.sqlite3') as store:

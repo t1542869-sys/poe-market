@@ -44,8 +44,8 @@
 | PoB Price Checker | 可把玩家交付的 PoB／建置連結轉成裝備查價條件，並使用交易搜尋。它描述單一建置與查價，不提供兩代採用率或樣本分母。GGG 開發者清單沒有對應本案的自動 Trade 查價 API。[專案](https://github.com/ring9zzzz/pob-price-checker) · [GGG API](https://www.pathofexile.com/developer/docs/reference) |
 | Xiletrade | 從使用者選定的道具辨識屬性、變體並查價。這類逐件資料沒有玩家母體、重複樣本控制或長期採用率。[專案](https://github.com/maxensas/xiletrade) |
 | Path of Building | 由建置匯出取得技能、昇華、裝備、串聯與部分物品屬性。個別玩家授權匯出可作證據，仍需群組與觀測日期才能比較採用率。[PoE1](https://github.com/PathOfBuildingCommunity/PathOfBuilding) · [PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) |
-| poe2-build-mcp | 在本機使用 PoB 計算，市場與昇華熱度引用 poe.ninja。PoB 引擎沒有創造新的玩家資料授權。相依的 builds 端點仍受上游限制。[專案](https://github.com/MaxWilk/poe2-build-mcp) |
-| PoE2 Forge | 建置與交易查價工具的資源刷新引用 poe2db.tw。另有同名近似的 Build Forge 可轉換 PoB 至官方 `.build`。兩者未提供兩代可授權的玩家採用率歷史。[PoE2 Forge](https://github.com/cboyd421-max/poe2-forge) · [Build Forge](https://github.com/chesler410/poe2-build-forge) |
+| poe2-build-mcp | 在本機使用 PoB 計算，通貨與傳奇價格來自 poe2scout，昇華熱度來自 poe.ninja。上游 builds 端點的使用限制依 poe.ninja 政策。[工具說明](https://github.com/MaxWilk/poe2-build-mcp#tools) · [poe.ninja API 政策](https://poe.ninja/docs/api) |
+| PoE2 Forge | `etancik/poe2-forge` 使用本機 PoB2 計算與雜湊驗證的 PoE2 天賦樹資料，進行流派檢查及天賦樹規劃，另附估算單一流派造價的技能。未找到可用於兩代全體玩家採用率的歷史來源。[專案說明](https://github.com/etancik/poe2-forge) |
 
 沿用合法樣本匯入、授權收件匣、Build Radar 與攻略證據。既有採用率保存遊戲、聯盟、版本、樣本群、觀測時間、分母及來源；有歷史同群樣本才能算百分點變化。沒有足以覆蓋玩家母體、具可再使用授權並明定頻率的來源，暫無全體採用率排程。個別建置提供物品等級、基底或詞綴時可做查價身分參考，缺欄保留未知。
 
@@ -53,7 +53,7 @@
 
 Build Radar 可在本機合法攻略中依流派、昇華或技能搜尋。攻略依來源展示基底、詞綴、變體及角色，再分開呈現掛牌小計和明列材料的 GGG 直接成交。材料表顯示觀測時間、較早快取／零成交／缺漏及可比的 24 小時變化。傳奇歷史沿用裝備估價模組的已配置資料。使用率仍按原始授權樣本的群組、分母和日期呈現；未明確關聯至某流派的裝備比例保持未知。
 
-唯讀本機查詢使用 `GET /modules?name=price&realm=poe1&league=...&item=...&coin=C`。支援選用 `as_of`、`source=exchange_trade|listing_estimate`、JSON `variant`、`affixes`、`item_level`、`base` 及 `kind`。結果含精確 ID、遊戲、聯盟、資料時間、來源、口徑與品質。只讀現有快取，保留將來介接空間。測試確認跨遊戲、跨聯盟、歷史截止與同變體隔離。未有可按基底、物品等級和詞綴階級精確核對的稀有裝備來源，該類查價回傳未知，整套造價仍未估出。
+唯讀本機查詢使用 `GET /modules?name=price&realm=poe1&league=...&item=...&coin=C`。支援選用 `as_of`、`source=exchange_trade|listing_estimate`、JSON `variant`、`affixes`、`item_level`、`base` 及 `kind`。結果含精確 ID、遊戲、聯盟、資料時間、來源、口徑與品質。 歷史掛牌估價採截止時間前最後一筆精確變體紀錄，並顯示該筆紀錄時間。資料沒有變化時沿用原觀測時間。缺紀錄或變體已刪除時回傳未知。直接成交查詢只有兩側都確定為零才標記零成交。只讀現有快取，保留將來介接空間。測試確認跨遊戲、跨聯盟、歷史截止與同變體隔離。未有可按基底、物品等級和詞綴階級精確核對的稀有裝備來源，該類查價回傳未知，整套造價仍未估出。
 
 ## P5 供需研究與樣本外驗證
 
