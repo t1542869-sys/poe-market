@@ -1,1 +1,1 @@
-{"ai_enabled":false,"as_of":1796188272,"health_path":"analysis/health.json","indexes":{"poe1":"analysis/latest/poe1/index.json","poe2":"analysis/latest/poe2/index.json"},"model_version":"market-evidence-v2","schema_version":1,"signals_path":"analysis/signals.json"}
+{"ai_enabled":false,"as_of":1796196769,"health_path":"analysis/health.json","indexes":{"poe1":"analysis/latest/poe1/index.json","poe2":"analysis/latest/poe2/index.json"},"model_version":"market-evidence-v2","schema_version":1,"signals_path":"analysis/signals.json"}
