@@ -197,12 +197,23 @@
         ' 件，少量成交可能使均價出現較大波動。'));
     }
     if (result.status !== 'ok') details.append(node('p',statusText[result.status]||result.status));
+    if (result.rows.length) {
+      const points = result.rows;
+      const gaps = points.filter(point => ['missing', 'unreported', 'unavailable_path'].includes(point.state)).length;
+      const zero = points.filter(point => point.state === 'zero_trades').length;
+      details.append(node('p', '兩圖共用時軸 ' + time(points[0].hour) + ' ～ ' + time(points.at(-1).hour) +
+        ' ｜ 缺值或缺折算路徑 ' + gaps + ' ｜ 確認零成交 ' + zero));
+    }
     marketChart('modulePrice','成交均價 '+row.quote+'／件',result.rows,'price',false);
     marketChart('moduleVolume','成交量（道具件數）'+basis,result.rows,'units',true);
   }
 
   function market(data) {
     describe(data);
+    const latestComplete = Math.floor(Date.now() / 3600000) * 3600 - 3600;
+    if (!$('moduleHour').value && data.observed_at != null && data.observed_at < latestComplete) {
+      note.textContent += ' ｜ 顯示較早時段，最近完整小時仍待同步';
+    }
     state.marketHour=data.observed_at;
     if (route === 'watch') watchSummary(data);
     const category = $('moduleCategory');
@@ -480,6 +491,16 @@
 
   const selectedByPage = {market: 'market', research: 'research'};
   const sections = {market: ['market'], research: ['adoption', 'estimates', 'radar', 'research']};
+  window.clearModuleScope = () => {
+    state.read++;
+    state.realm = '';
+    contextKey = '';
+    radarData = null;
+    rows.replaceChildren();
+    $('moduleItem').hidden = true;
+    for (const id of ['moduleWatchRows', 'overviewMarket', 'overviewWatch', 'overviewResearch']) $(id).replaceChildren();
+    note.textContent = '';
+  };
   window.showModulesPage = (nextPage, nextRoute) => {
     if (!main.hidden && route !== 'watch') selectedByPage[page] = $('moduleName').value;
     page = nextPage;

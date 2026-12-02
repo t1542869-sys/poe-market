@@ -84,6 +84,13 @@ async function load(reset = false, publicOnly = false) {
   if (!publicOnly) pageLoading = true;
   const revision = ++loadRevision;
   const page = document.documentElement.dataset.page || 'overview';
+  const scopeChanging = reset && (d.realm !== $('realm').value || d.league !== $('league').value);
+  if (scopeChanging) {
+    $('msg').textContent = '切換遊戲或聯盟中…';
+    window.clearExchangeScope?.();
+    window.clearModuleScope?.();
+    $('builds').replaceChildren();
+  }
   try {
     const q = new URLSearchParams({
       realm: $('realm').value, league: $('league').value, quote: reset ? '' : (d.quote || ''),
@@ -111,6 +118,7 @@ async function load(reset = false, publicOnly = false) {
     if (!publicOnly && page === 'research') render();
     window.moduleContext?.(d.realm, d.league, d.market_feed.latest_hour);
     window.exchangeContext?.(d.realm, d.league, d.market_feed.latest_hour);
+    if (scopeChanging && $('msg').textContent === '切換遊戲或聯盟中…') $('msg').textContent = '';
   } catch (error) {
     if (revision === loadRevision) $('msg').textContent = error.message;
   } finally {

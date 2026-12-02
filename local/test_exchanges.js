@@ -103,3 +103,21 @@ test('invalid and racing filter edits cannot restore stale results', async () =>
   assert.match(field('arbPending').textContent, /無效/);
   assert.equal(field('arbStatus').textContent, '');
 });
+
+test('switching scope hides the route and manual quote before new data arrives', async () => {
+  const {field, window, requests, answer, apply} = screen();
+  await answer();
+  field('arbManual').hidden = false;
+  field('arbManualResult').textContent = 'previous league';
+  window.clearExchangeScope();
+  assert.equal(field('arbResults').hidden, true);
+  assert.equal(field('arbManual').hidden, true);
+  assert.equal(field('arbManualResult').textContent, '');
+  await apply();
+  assert.equal(requests.length, 1);
+  window.exchangeContext('poe2', 'Another League', 7200);
+  assert.equal(requests.at(-1).url.searchParams.get('realm'), 'poe2');
+  assert.equal(requests.at(-1).url.searchParams.get('league'), 'Another League');
+  await answer();
+  assert.equal(field('arbResults').hidden, false);
+});

@@ -3,7 +3,7 @@
   const hour = 3600;
   const routes = ['overview', 'rates', 'arbitrage'];
   let route, realm, league, contextKey, rates, path, revision = 0;
-  let filtersPending = false, arbItems = [];
+  let filtersPending = false, scopePending = false, arbItems = [];
   const label = id => ItemNames.label(realm, id);
   const value = id => $(id).value;
   const utc = seconds => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -222,7 +222,7 @@
   }
 
   async function refresh(event) {
-    if (!routes.includes(route) || document.hidden || !realm) return;
+    if (!routes.includes(route) || document.hidden || !realm || scopePending) return;
     const request = ++revision;
     const selected = route;
     const params = {realm, league};
@@ -299,6 +299,17 @@
     };
   }
   $('arbLegs').oninput = $('arbGold').oninput = clearManualResult;
+  window.clearExchangeScope = () => {
+    revision++;
+    scopePending = true;
+    contextKey = '';
+    $('arbResults').hidden = true;
+    $('arbManual').hidden = true;
+    clearManualResult();
+    for (const id of ['arbStatus', 'rateStatus', 'overviewArbitrage', 'rateHistory', 'rateChart']) {
+      $(id).replaceChildren();
+    }
+  };
   window.showExchangePage = next => {
     route = next;
     revision++;
@@ -307,7 +318,7 @@
     $('exchangeArbitrage').hidden = route !== 'arbitrage';
   };
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && d.realm) window.exchangeContext(d.realm, d.league, d.market_feed.latest_hour);
+    if (!document.hidden && !scopePending && d.realm) window.exchangeContext(d.realm, d.league, d.market_feed.latest_hour);
   });
   window.exchangeContext = (game, season, latest) => {
     const key = JSON.stringify([game, season, latest, Math.floor(Date.now() / (hour * 1000))]);
@@ -324,6 +335,7 @@
     }
     realm = game;
     league = season;
+    scopePending = false;
     if (route !== 'arbitrage' || !filtersPending) refresh();
   };
 })();
