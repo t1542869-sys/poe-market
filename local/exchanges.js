@@ -12,6 +12,7 @@
   const percentage = number => fmt(number, 4) + '%';
   const order = ids => [...ids].sort((a, b) => label(a).localeCompare(label(b), 'zh-Hant'));
   const clearManualResult = () => { $('arbManualResult').textContent = ''; };
+  const defaultStarts = '混沌石 · Chaos Orb／神聖石 · Divine Orb';
 
   function namedOptions(id, ids, selected, blank) {
     const query = value(id + 'Search').trim();
@@ -269,7 +270,7 @@
             (group.best == null ? '' : '，最高 ' + percentage((group.best - 1) * 100))).join(' ／ ');
       } else {
         arbItems = data.items;
-        namedOptions('arbStart', arbItems, value('arbStart'), '混沌石與神聖石');
+        namedOptions('arbStart', arbItems, value('arbStart'), defaultStarts);
         arbitrationRows(data);
       }
     } catch (error) {
@@ -284,7 +285,7 @@
     if (rates) namedOptions('rateTo', rates.targets, value('rateTo'));
   };
   $('arbStartSearch').oninput = () => {
-    namedOptions('arbStart', arbItems, value('arbStart'), '混沌石與神聖石');
+    if (arbItems.length) namedOptions('arbStart', arbItems, value('arbStart'), defaultStarts);
   };
   $('rateFrom').onchange = $('rateTo').onchange = refresh;
   $('arbFilter').onclick = refresh;
@@ -299,14 +300,22 @@
     };
   }
   $('arbLegs').oninput = $('arbGold').oninput = clearManualResult;
+  window.restoreExchangeFilters = () => {
+    for (const id of customPresets) $(id + 'CustomLabel').hidden = value(id) !== 'custom';
+  };
   window.clearExchangeScope = () => {
     revision++;
     scopePending = true;
     contextKey = '';
+    filtersPending = false;
+    rates = null;
+    arbItems = [];
+    path = null;
     $('arbResults').hidden = true;
     $('arbManual').hidden = true;
+    $('arbPending').hidden = true;
     clearManualResult();
-    for (const id of ['arbStatus', 'rateStatus', 'overviewArbitrage', 'rateHistory', 'rateChart']) {
+    for (const id of ['arbStatus', 'rateStatus', 'overviewArbitrage', 'arbResults', 'arbLegs', 'rateHistory', 'rateChart']) {
       $(id).replaceChildren();
     }
   };
@@ -314,7 +323,6 @@
     route = next;
     revision++;
     contextKey = '';
-    $('exchangeRates').hidden = route !== 'rates';
     $('exchangeArbitrage').hidden = route !== 'arbitrage';
   };
   document.addEventListener('visibilitychange', () => {
@@ -324,15 +332,6 @@
     const key = JSON.stringify([game, season, latest, Math.floor(Date.now() / (hour * 1000))]);
     if (key === contextKey || !routes.includes(route) || document.hidden) return;
     contextKey = key;
-    if (realm !== game || league !== season) {
-      for (const id of ['rateFrom', 'rateTo', 'rateChart', 'rateHistory', 'arbResults']) $(id).replaceChildren();
-      for (const id of ['rateFromSearch', 'rateToSearch', 'arbStartSearch', 'arbStart']) $(id).value = '';
-      options($('arbStart'), [''], '', () => '混沌石與神聖石');
-      $('arbManual').hidden = true;
-      $('arbResults').hidden = true;
-      rates = null;
-      arbItems = [];
-    }
     realm = game;
     league = season;
     scopePending = false;

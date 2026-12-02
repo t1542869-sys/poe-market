@@ -36,8 +36,10 @@ def fetcher():
 
 def cached_health(db, repo, realm, state, now):
     results = []
-    for label, path in [('交易所索引', f'market_index/{realm}/index.json'),
-                        ('公開供需研究', f'analysis/latest/{realm}/index.json')]:
+    reports = [('交易所索引', f'market_index/{realm}/index.json')]
+    if realm == 'poe1':
+        reports.append(('公開供需研究', 'analysis/latest/poe1/index.json'))
+    for label, path in reports:
         row = db.execute("""
             SELECT content,verified FROM public_market.report_objects WHERE repo=? AND path=?
         """, (repo, path)).fetchone()
@@ -50,10 +52,11 @@ def cached_health(db, repo, realm, state, now):
         if type(hour) is int and now - hour >= 5 * 3600:
             status = 'stale'
         results.append(dict(name=label, status=status, observed_at=hour, checked_at=row[1]))
-    for name, label in [('economy', '獨立估價'), ('radar', 'Build Radar'), ('adoption', '合法樣本')]:
-        worker = state.get(name, {})
-        results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
-                            checked_at=worker.get('checked_at')))
+    if realm == 'poe1':
+        for name, label in [('economy', '獨立估價'), ('radar', 'Build Radar'), ('adoption', '合法樣本')]:
+            worker = state.get(name, {})
+            results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
+                                checked_at=worker.get('checked_at')))
     return results
 
 
@@ -226,7 +229,7 @@ def load(db, name, realm, league, query, repo=None, now=None):
             return dict(status='not_configured',source_type='listing_estimate',rows=[],scopes=[])
         with closing(open_series(path)) as store:
             scopes=[json.loads(scope) for scope, in store.execute('SELECT scope FROM ninja_scope ORDER BY scope')
-                    if json.loads(scope)[0]==realm]
+                    if json.loads(scope)[:2]==[realm, league]]
             scope=next((s for s in scopes if s[1:]==[query.get('league_id'),query.get('category')]),None)
             if scope is None and scopes:
                 scope=scopes[0]

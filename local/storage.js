@@ -20,7 +20,9 @@
   }
 
   async function storage() {
+    const scope = currentScope.revision;
     const data = await fetchJson('/storage');
+    if (scope !== currentScope.revision) return;
     const mib = size => fmt(size / 1048576) + ' MiB';
     $('storageUsage').textContent = [
       '公開快取實體 ' + mib(data.public_bytes), '有效資料 ' + mib(data.public_live_bytes), '私人資料庫 ' + mib(data.private_bytes),
@@ -33,21 +35,24 @@
     $('cacheBackup').hidden = !data.backup_bytes;
   }
   function storageAction(path, data) {
+    if (d.realm !== currentScope.realm) throw Error('請等候設定載入');
     return fetchJson('/storage/' + path, {
       method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': d.csrf},
-      body: JSON.stringify({realm: d.realm, ...data}),
+      body: JSON.stringify({realm: currentScope.realm, ...data}),
     });
   }
   bind('cacheRestore', async () => {
+    const scope = currentScope.revision;
     try {
       const first = Date.parse($('cacheStart').value + 'Z') / 1000;
       if (!Number.isInteger(first) || first % 3600) throw Error('請選擇 UTC 整點');
       const result = await storageAction('restore', {first, count: $('cacheHours').value});
+      if (scope !== currentScope.revision) return;
       $('storageResult').textContent = '已補回 ' + result.restored.length + '，已有 ' +
         result.cached.length + '，缺失 ' + result.missing.length + ' 個小時';
       await storage();
     } catch (error) {
-      $('storageResult').textContent = error.message;
+      if (scope === currentScope.revision) $('storageResult').textContent = error.message;
     }
   });
   bind('cacheBackup', async () => {

@@ -109,7 +109,8 @@ const ItemNames = (() => {
     status.textContent = '市場名稱 ' + result.bilingual + '／' + result.observed + '。' + total + version +
       (result.warning ? '　' + result.warning : '');
     el('itemNameUnresolved').hidden = !unresolved.length;
-    el('itemNameMissing').value = unresolved.join('\n');
+    el('itemNameMissing').value = (result.unmatched || []).map(row =>
+      [row.id, row.en || '英文名稱未知', row.reason].join(' ｜ ')).join('\n');
   }
 
   async function audit() {
@@ -127,10 +128,16 @@ const ItemNames = (() => {
 
   panel.addEventListener('toggle', () => {
     if (panel.open) {
-      realm.value = el('realm').value;
+      realm.value = el('settingsRealm').value;
       audit();
     }
   });
   realm.addEventListener('change', audit);
+  el('settingsRealm').addEventListener('change', event => {
+    if (panel.open) {
+      realm.value = event.target.value;
+      audit();
+    }
+  });
   el('itemNameAudit').onclick = audit;
 })();

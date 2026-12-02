@@ -285,6 +285,35 @@ def pinned_source(raw, pin):
     return raw.decode('utf-8')
 
 
+@lru_cache(maxsize=2)
+def english_source(realm):
+    url, pin = SOURCES[realm]['english']
+    return input_labels(pinned_source(download_source(url), pin))
+
+
+def unresolved_details(realm, directory, missing, *, online=True):
+    if not missing:
+        return []
+    entries = names(realm, directory)
+    english = None
+    if online:
+        try:
+            english = english_source(realm)
+        except (OSError, ValueError):
+            pass
+    result = []
+    for ident in missing:
+        en = entries.get(ident, {}).get('en') or (english or {}).get(ident)
+        if label(en) and LATIN.search(en) and not HAN.search(en):
+            reason = '有英文名稱，缺少可核對的繁中對照'
+        else:
+            en = None
+            reason = ('固定版本沒有此 ID 的可用英文名稱' if english is not None else
+                      '無法讀取固定版本英文來源')
+        result.append(dict(id=ident, en=en, reason=reason))
+    return result
+
+
 def unique_labels(raw, pin):
     return {en: zh for en, zh in input_labels(pinned_source(raw, pin)).items()
             if bilingual(dict(en=en, zh=zh))}

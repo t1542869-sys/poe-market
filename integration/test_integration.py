@@ -191,6 +191,7 @@ class IntegrationTest(unittest.TestCase):
                 side_effect=lambda realm, _: {'Same Name': '測試名稱'} if realm == 'poe1' else {}):
             first = dashboard.load(db, 'estimates', 'poe1', 'L', {}, now=NOW)['rows']
             second = dashboard.load(db, 'estimates', 'poe2', 'L', {}, now=NOW)['rows']
+            self.assertEqual(dashboard.load(db, 'estimates', 'poe1', 'Other', {}, now=NOW)['rows'], [])
             self.assertEqual([(row['id'], row['name_zh']) for row in first],
                              [(101, '測試名稱'), (102, '測試名稱'), (103, None)])
             self.assertEqual((second[0]['id'], second[0]['name_zh']), ('Same Name Leather Belt', None))
@@ -317,7 +318,8 @@ class IntegrationTest(unittest.TestCase):
             observe(store,'poe1','ninja','UniqueWeapon',NOW,lambda *_:({'lines':[
                 dict(id='one',name='Private series',listingCount=10,chaosValue=5)]},'tag'))
         with app.db() as db:
-            estimates=dashboard.load(db,'estimates','poe1','L',{},now=NOW)
+            self.assertEqual(dashboard.load(db,'estimates','poe1','L',{},now=NOW)['rows'], [])
+            estimates=dashboard.load(db,'estimates','poe1','ninja',{},now=NOW)
             self.assertEqual(estimates['rows'][0]['values']['chaosValue'],5)
             self.assertIsNone(estimates['rows'][0]['units_traded'])
             self.assertEqual(db.execute('SELECT COUNT(*) FROM public_market.report_objects').fetchone()[0],0)

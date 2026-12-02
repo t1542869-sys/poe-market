@@ -1,28 +1,45 @@
 <!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PoE Analytics</title><link rel="stylesheet" href="/dashboard.css">
 <div class="app-layout">
 <nav id="navigation" aria-label="功能導覽">
-  <a href="#overview" aria-current="page">總覽</a>
-  <a href="#market">市場分析</a>
-  <a href="#arbitrage">套利分析</a>
-  <a href="#research">流派裝備分析</a>
-  <a href="#settings">系統設定</a>
+  <div class="nav-group" role="group" aria-labelledby="navPoE1">
+    <strong id="navPoE1">POE1</strong>
+    <a href="#/poe1/overview">市場總覽</a>
+    <a href="#/poe1/market">市場分析</a>
+    <a href="#/poe1/rates">通貨匯率</a>
+    <a href="#/poe1/arbitrage">套利分析</a>
+    <a href="#/poe1/research">供需研究</a>
+  </div>
+  <div class="nav-group" role="group" aria-labelledby="navPoE2">
+    <strong id="navPoE2">POE2</strong>
+    <a href="#/poe2/overview">市場總覽</a>
+    <a href="#/poe2/market">市場分析</a>
+    <a href="#/poe2/rates">通貨匯率</a>
+    <a href="#/poe2/arbitrage">套利分析</a>
+  </div>
+  <div class="nav-group" role="group" aria-labelledby="navShared">
+    <strong id="navShared">共用功能</strong>
+    <a href="#/settings">系統設定</a>
+  </div>
 </nav>
-<main><header><h1>PoE Analytics</h1><p class="muted">通貨成交 · 套利分析 · 流派與詞綴觀察</p></header>
-<section><label>遊戲 <select id="realm"><option value="poe1">PoE 1 國際服 PC</option><option value="poe2">PoE 2 國際服</option></select></label><label>聯盟 <input id="league" list="leagues" placeholder="輸入聯盟名稱"></label><datalist id="leagues"></datalist><button id="apply">切換</button> <span id="msg" class="warn"></span></section>
+<main><header><h1>PoE Analytics</h1></header>
+<section id="pageScope"><strong id="currentRealm"></strong> <label>聯盟 <input id="league" list="leagues" placeholder="輸入聯盟名稱"></label><datalist id="leagues"></datalist><button id="apply">切換聯盟</button></section>
+<p id="msg" class="warn" role="status"></p>
 <div data-page="overview">
-  <section><h2>總覽</h2>
-    <h3>市場異動</h3><div id="overviewMarket"></div><a href="#market">查看市場行情</a>
-    <h3>自選異動</h3><div id="overviewWatch"></div><a href="#watch">查看自選清單</a>
-    <h3>高流動性套利摘要</h3><p id="overviewArbitrage"></p><a href="#arbitrage">查看套利機會</a>
-    <h3>流派及需求變化</h3><div id="overviewResearch"></div><a href="#research">查看流派裝備分析</a>
+  <section><h2>市場總覽</h2>
+    <h3>市場異動</h3><div id="overviewMarket"></div><a data-game-route="market">查看市場行情</a>
+    <h3>自選異動</h3><div id="overviewWatch"></div><a data-game-route="watch">查看自選清單</a>
+    <h3>高流動性套利摘要</h3><p id="overviewArbitrage"></p><a data-game-route="arbitrage">查看套利機會</a>
+    <div id="overviewResearchSection"><h3>供需研究摘要</h3><div id="overviewResearch"></div><a data-game-route="research">查看供需研究</a></div>
   </section>
 </div>
 <div data-page="market" hidden>
   <section><h2>市場分析</h2>
-    <a href="#market">市場行情</a> · <a href="#rates">通貨匯率</a> ·
-    <a href="#watch">自選清單</a>
+    <a data-game-route="market">市場行情</a> · <a data-game-route="watch">自選清單</a>
     <div id="marketModules"></div>
-    <div id="exchangeRates" hidden>
+  </section>
+</div>
+<div data-page="rates" hidden>
+  <section><h2>通貨匯率</h2>
       <label>搜尋支付通貨 <input id="rateFromSearch" type="search" placeholder="繁中或英文"></label>
       <label>支付通貨 <select id="rateFrom"></select></label>
       <label>搜尋取得通貨 <input id="rateToSearch" type="search" placeholder="繁中或英文"></label>
@@ -31,7 +48,6 @@
       <p>資料為 GGG 每小時直接成交均價。雙向匯率互為倒數，兩側成交量來自同一交易對。</p>
       <div id="rateChart"></div>
       <div class="scroll"><table id="rateHistory"></table></div>
-    </div>
   </section>
 </div>
 <div data-page="arbitrage" hidden>
@@ -81,10 +97,11 @@
   </section>
 </div>
 <div data-page="research" hidden>
-  <section><h2>流派裝備分析</h2><div id="researchModules"></div></section>
+  <section><h2>供需研究</h2><div id="researchModules"></div></section>
 <section><h2>流派、裝備及詞綴需求</h2><p class="muted">自行匯入公開或獲授權的統計樣本（JSON）。使用率是樣本中裝備採用比例，不代表購買量；不得以未獲允許的 API 自動收集。</p><p>可以直接填寫樣本，或上傳 CSV（Excel 可編輯）。同一日期與流派、裝備、詞綴組合覆蓋舊資料。</p><label>日期 <input id="bday" type="date"></label><label>流派 <input id="bbuild"></label><label>裝備 <input id="bitem"></label><label>詞綴 <input id="baffix" placeholder="生命＋混沌抗性"></label><label>關聯材料 ID <input id="bmaterial" list="materials" placeholder="選填"></label><datalist id="materials"></datalist><label>採用人數 <input id="bplayers" type="number" min="0"></label><label>樣本總數 <input id="bsample" type="number" min="1"></label><button id="addBuild">儲存樣本</button><p><input id="buildFile" type="file" accept=".csv"><button id="importCsv">匯入 CSV</button></p><details><summary>進階 JSON 格式</summary><pre>[{"day":"2026-12-01","build":"旋風斬","item":"紫晶戒指","affix":"最大生命 + 混沌抗性","players":25,"sample":100}]</pre></details><textarea id="buildJson" placeholder="貼上 JSON 陣列"></textarea><button id="importBuild">匯入流派樣本</button><p class="muted">若關聯材料（或裝備）與官方市場 ID 一致，將顯示對應交易對 24 小時價格及成交量變化；採用率變動是與上一筆同口徑樣本比較；一般稀有裝沒有官方成交量，留白。</p><div class="scroll"><table id="builds"></table></div></section>
 </div>
 <div data-page="settings" hidden>
+  <section><h2>系統設定</h2><label>設定套用至 <select id="settingsRealm"><option value="poe1">POE1</option><option value="poe2">POE2</option></select></label></section>
   <section><h2>資料來源及更新</h2><p><label>雲端市場 GitHub 儲存庫 <input id="repo" placeholder="帳號/儲存庫名稱"></label><button id="saveCloud">儲存雲端設定</button> <small>留空使用本機直接收集；不會上傳個人資料。</small></p><p><label><input id="enabled" type="checkbox"> 每小時自動更新市場資料</label><button id="refresh">立即更新</button> <span id="status" class="muted"></span></p><p id="marketFeed" class="muted"></p>  <details id="moduleHealth">
     <summary>資料來源狀態</summary>
     <div id="moduleHealthRows"></div>
@@ -96,8 +113,8 @@
     <label>名稱版本 <select id="itemNameRealm"><option value="poe1">PoE1</option><option value="poe2">PoE2</option></select></label>
     <button id="itemNameAudit" type="button">核對市場覆蓋</button>
     <p id="itemNameStatus" role="status"></p>
-    <details id="itemNameUnresolved" hidden><summary>查看缺少雙語名稱的 GGG ID</summary>
-      <textarea id="itemNameMissing" readonly rows="6" aria-label="缺少名稱的 GGG ID"></textarea></details>
+    <details id="itemNameUnresolved" hidden><summary>查看未匹配的道具</summary>
+      <textarea id="itemNameMissing" readonly rows="6" aria-label="未匹配道具的 ID、英文名稱與原因"></textarea></details>
   </details>
 </section>
 <section><details id="storage"><summary>本機儲存</summary>

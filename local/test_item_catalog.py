@@ -15,6 +15,15 @@ UNICODE = 'Metadata/items/Fixture/Mjölner'
 
 
 class ItemCatalogTests(unittest.TestCase):
+    def test_unmatched_names_keep_verified_english_and_show_unknowns(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(item_catalog, 'english_source',
+                return_value={SAME: 'Named item', OTHER: '不是英文'}):
+            report = item_catalog.unresolved_details('poe2', Path(temp), [SAME, OTHER, UNICODE])
+        self.assertEqual([(row['id'], row['en']) for row in report],
+                         [(SAME, 'Named item'), (OTHER, None), (UNICODE, None)])
+        self.assertIn('缺少可核對的繁中對照', report[0]['reason'])
+        self.assertIn('沒有此 ID', report[2]['reason'])
+
     def test_listing_unique_names_use_pinned_poE1_source_and_exact_names(self):
         raw = json.dumps({'Same Name': '雙語名稱', 'Untranslated': 'Untranslated'}).encode()
         source = ('pinned_url', hashlib.sha256(raw).hexdigest())

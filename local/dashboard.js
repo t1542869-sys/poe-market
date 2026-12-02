@@ -78,51 +78,115 @@ function options(element, values, selected, label = value => value) {
   element.replaceChildren(...values.map(value => new Option(label(value), value, false, value === selected)));
 }
 
-let pageLoading = false;
-async function load(reset = false, publicOnly = false) {
-  if (publicOnly && pageLoading) return;
-  if (!publicOnly) pageLoading = true;
+const filterFields = [
+  'moduleCoin', 'moduleSearch', 'moduleCategory', 'moduleTradeState', 'moduleSort', 'moduleHour', 'moduleDuration',
+  'moduleGuideSearch', 'moduleGuideKind',
+  'rateFrom', 'rateTo', 'rateFromSearch', 'rateToSearch', 'arbStart', 'arbStartSearch', 'arbAmount',
+  'arbReturn', 'arbReturnCustom', 'arbMultiple', 'arbMultipleCustom', 'arbVolume', 'arbWindow',
+  'arbStability', 'arbSort', 'arbLimit',
+];
+const dynamicFilters = new Set(['moduleCategory', 'rateFrom', 'rateTo', 'arbStart']);
+const defaults = Object.fromEntries(filterFields.map(id => [id, $(id).value]));
+const prefsKey = 'poe-analysis-v2';
+let preferences = {};
+try { preferences = JSON.parse(localStorage.getItem(prefsKey)) || {}; } catch {}
+const currentScope = {realm: 'poe1', league: '', revision: 0};
+let hydrated = false, loading;
+
+function savedLeague(realm) {
+  return preferences[realm]?.league || '';
+}
+
+function persistFilters() {
+  if (!hydrated) return;
+  const {realm, league} = currentScope;
+  const game = preferences[realm] ||= {filters: {}};
+  game.league = league;
+  game.filters['$' + league] = Object.fromEntries(filterFields.map(id => [id, $(id).value]));
+  try { localStorage.setItem(prefsKey, JSON.stringify(preferences)); } catch {}
+}
+
+function restoreFilters(realm, league) {
+  const values = preferences[realm]?.filters?.['$' + league] || {};
+  for (const id of filterFields) {
+    const value = values[id] ?? defaults[id];
+    if (dynamicFilters.has(id)) {
+      const emptyLabel = id === 'moduleCategory' ? '全部' :
+        id === 'arbStart' ? '混沌石 · Chaos Orb／神聖石 · Divine Orb' : '';
+      const hasEmpty = id === 'arbStart' || id === 'moduleCategory';
+      options($(id), value ? [...(hasEmpty ? [''] : []), value] : hasEmpty ? [''] : [], value,
+        key => key ? (id === 'moduleCategory' ? key : ItemNames.label(realm, key)) : emptyLabel);
+    } else {
+      $(id).value = value;
+    }
+  }
+  window.restoreExchangeFilters?.();
+}
+
+function setViewScope(realm, league) {
+  if (!hydrated || realm !== currentScope.realm || league !== currentScope.league) {
+    persistFilters();
+    Object.assign(currentScope, {realm, league});
+    $('league').value = league;
+    $('leagues').replaceChildren();
+    restoreFilters(realm, league);
+    hydrated = true;
+  }
+  currentScope.revision++;
+  $('builds').replaceChildren();
+  $('msg').textContent = '';
+  window.clearExchangeScope?.();
+  window.clearModuleScope?.();
+}
+
+for (const id of filterFields) {
+  $(id).addEventListener('input', persistFilters);
+  $(id).addEventListener('change', persistFilters);
+}
+
+async function load(publicOnly = false) {
+  if (publicOnly && loading) return;
+  loading?.abort();
+  const request = new AbortController();
+  loading = request;
   const revision = ++loadRevision;
   const page = document.documentElement.dataset.page || 'overview';
-  const scopeChanging = reset && (d.realm !== $('realm').value || d.league !== $('league').value);
-  if (scopeChanging) {
-    $('msg').textContent = '切換遊戲或聯盟中…';
-    window.clearExchangeScope?.();
-    window.clearModuleScope?.();
-    $('builds').replaceChildren();
-  }
+  const {realm, league} = currentScope;
+  const current = () => revision === loadRevision && !request.signal.aborted &&
+    realm === currentScope.realm && league === currentScope.league;
   try {
-    const q = new URLSearchParams({
-      realm: $('realm').value, league: $('league').value, quote: reset ? '' : (d.quote || ''),
-      series: '0', view: publicOnly ? 'context' : page,
-    });
-    const res = await fetch('/data?' + q);
+    const q = new URLSearchParams({realm, league, series: '0', view: publicOnly ? 'context' : page});
+    const res = await fetch('/data?' + q, {signal: request.signal});
     if (!res.ok) throw Error('讀取本機資料失敗');
     const incoming = await res.json();
-    if (revision !== loadRevision || $('realm').value !== incoming.realm) return;
+    if (!current() || realm !== incoming.realm) return;
     if (publicOnly && (incoming.realm !== d.realm || incoming.league !== d.league)) return;
-    if (!publicOnly && ['overview', 'market', 'research', 'arbitrage'].includes(page)) {
+    if (!publicOnly && page !== 'settings') {
       const warning = await ItemNames.load(incoming.realm, incoming.name_version);
-      if (revision !== loadRevision || $('realm').value !== incoming.realm) return;
+      if (!current()) return;
       if (warning) $('msg').textContent = warning;
     }
     if (publicOnly) {
       Object.assign(d, {market_feed: incoming.market_feed, status: incoming.status, enabled: incoming.enabled});
     } else {
       d = incoming;
+      if (league !== d.league) {
+        currentScope.league = d.league;
+        restoreFilters(realm, d.league);
+      }
       $('league').value = d.league;
       options($('leagues'), d.leagues);
+      if (page !== 'settings') persistFilters();
       if (page === 'research') options($('materials'), d.market.map(r => r.item), null, id => ItemNames.label(d.realm, id));
     }
     if (page === 'settings') renderMarketSettings();
     if (!publicOnly && page === 'research') render();
     window.moduleContext?.(d.realm, d.league, d.market_feed.latest_hour);
     window.exchangeContext?.(d.realm, d.league, d.market_feed.latest_hour);
-    if (scopeChanging && $('msg').textContent === '切換遊戲或聯盟中…') $('msg').textContent = '';
   } catch (error) {
-    if (revision === loadRevision) $('msg').textContent = error.message;
+    if (current()) $('msg').textContent = error.message;
   } finally {
-    if (!publicOnly && revision === loadRevision) pageLoading = false;
+    if (loading === request) loading = null;
   }
 }
 
@@ -145,7 +209,26 @@ function renderMarketSettings() {
 }
 
 function render(){table('builds',['日期','流派','裝備','詞綴','採用人數 / 樣本','採用率','變動 pp','前次樣本日','關聯材料','價格 24h','成交量較昨日同時段'],d.builds.map(r=>[r.day,r.build,r.item,r.affix,r.players+' / '+r.sample,fmt(r.players/r.sample*100)+'%',r.delta_pp==null?'—':fmt(r.delta_pp)+' pp',r.previous_day||'—',r.material ? ItemNames.label(d.realm,r.material) : r.item,sign(d.market.find(x=>x.item===(r.material||r.item))?.change24),sign(d.market.find(x=>x.item===(r.material||r.item))?.volume24)]))}
-async function post(path,extra){try{let res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':d.csrf},body:JSON.stringify({realm:$('realm').value,league:$('league').value,...extra})});let a=await res.json();if(!res.ok)throw Error(a.error);$('msg').textContent='已提交';await load();return true}catch(e){$('msg').textContent=e.message;return false}}
+async function post(path, extra, scope = {...currentScope}) {
+  try {
+    if (scope.revision !== currentScope.revision || d.realm !== scope.realm) return false;
+    const {realm, league} = scope;
+    const response = await fetch(path, {method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': d.csrf},
+      body: JSON.stringify({realm, league, ...extra})});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    if (scope.revision === currentScope.revision) {
+      $('msg').textContent = '已提交';
+      await load();
+    }
+    return true;
+  } catch (error) {
+    if (scope.revision === currentScope.revision) $('msg').textContent = error.message;
+    return false;
+  }
+}
+
 $('saveCloud').onclick = () => post('/cloud', {repo: $('repo').value});
 $('bday').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 $('addBuild').onclick = () => {
@@ -159,19 +242,28 @@ $('addBuild').onclick = () => {
 };
 $('importCsv').onclick = async () => {
   const file = $('buildFile').files[0];
-  if (file) post('/build_csv', {csv: await file.text()});
+  const scope = {...currentScope};
+  if (file) post('/build_csv', {csv: await file.text()}, scope);
   else $('msg').textContent = '請先選擇 CSV 檔案';
 };
 $('importBuild').onclick = () => {
   try { post('/build', {rows: JSON.parse($('buildJson').value)}); }
   catch (error) { $('msg').textContent = error.message; }
 };
-$('apply').onclick = () => load(true);
-$('realm').onchange = () => { $('league').value = ''; load(true); };
+$('apply').onclick = () => {
+  setViewScope(currentScope.realm, $('league').value.trim());
+  load();
+};
+$('settingsRealm').onchange = () => {
+  const realm = $('settingsRealm').value;
+  setViewScope(realm, savedLeague(realm));
+  document.documentElement.dataset.realm = realm;
+  load();
+};
 $('enabled').onchange = () => post('/enable', {enabled: $('enabled').checked});
 $('refresh').onclick = () => post('/refresh', {});
 setInterval(() => {
-  if (!document.hidden && ['overview', 'market', 'arbitrage', 'settings'].includes(document.documentElement.dataset.page)) {
-    load(false, true);
+  if (!document.hidden && ['overview', 'market', 'rates', 'arbitrage', 'settings'].includes(document.documentElement.dataset.page)) {
+    load(true);
   }
 }, 60000);

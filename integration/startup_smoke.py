@@ -44,12 +44,14 @@ def main():
             assert first['realm'] == 'poe1' and not first['market']
             assert data('data?realm=poe2&view=context')['realm'] == 'poe2'
             assert data('item-names/status?realm=poe1')['bilingual'] > 0
-            try:
-                data('profit')
-            except HTTPError as error:
-                assert error.code == 404
-            else:
-                raise AssertionError('Removed private route remains available')
+            for path in ('profit', 'stash', 'boss', 'oauth/callback', 'exilence',
+                         'modules?realm=poe2&name=research'):
+                try:
+                    data(path)
+                except HTTPError as error:
+                    assert error.code == 404
+                else:
+                    raise AssertionError(f'Unexpected route remains available: {path}')
             with closing(sqlite3.connect(profile/'analytics.sqlite3')) as db:
                 assert not db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'profit_%'").fetchone()
             print('Clean startup and scoped loopback API passed')

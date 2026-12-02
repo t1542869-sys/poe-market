@@ -204,8 +204,9 @@
       details.append(node('p', '兩圖共用時軸 ' + time(points[0].hour) + ' ～ ' + time(points.at(-1).hour) +
         ' ｜ 缺值或缺折算路徑 ' + gaps + ' ｜ 確認零成交 ' + zero));
     }
-    marketChart('modulePrice','成交均價 '+row.quote+'／件',result.rows,'price',false);
-    marketChart('moduleVolume','成交量（道具件數）'+basis,result.rows,'units',true);
+    const label = name(row.item_id) + ' ｜ ';
+    marketChart('modulePrice',label+'成交均價 '+row.quote+'／件',result.rows,'price',false);
+    marketChart('moduleVolume',label+'成交量（道具件數）'+basis,result.rows,'units',true);
   }
 
   function market(data) {
@@ -217,7 +218,7 @@
     state.marketHour=data.observed_at;
     if (route === 'watch') watchSummary(data);
     const category = $('moduleCategory');
-    options(category,['',...(data.categories || [])],category.value,value=>value || '全部');
+    if (data.categories) options(category,['',...data.categories],category.value,value=>value || '全部');
     if(data.coverage!=null)note.textContent+=' ｜ 涵蓋 '+data.coverage+' 個道具';
     if(data.leagues?.length&&data.status==='league_unavailable')note.textContent+=' ｜ 可用聯盟 '+data.leagues.join('、');
     const entries=data.rows.filter(row=>!$('moduleOnlyWatch').checked||watch.has(marketKey(row)));
@@ -260,7 +261,9 @@
       row.base_type + '（繁中基底名稱未知）' : '未知';
   }
   async function estimateHistory(item) {
+    const revision=state.read;
     const data=await get('estimates',{league_id:state.scope[1],category:state.scope[2],item_key:item.item_key});
+    if (revision !== state.read) return;
     showDetail(listingLabel(item)+'（估價）');
     makeTable(details,['觀測時間','Chaos 估價','Divine 估價','掛單數','真實成交'],
       data.rows.map(row=>[time(row.observed_at),row.value?.values?.chaosValue,row.value?.values?.divineValue,
@@ -516,9 +519,11 @@
     state.realm = '';
     contextKey = '';
     radarData = null;
+    marketSelection = null;
     rows.replaceChildren();
     $('moduleItem').hidden = true;
-    for (const id of ['moduleWatchRows', 'overviewMarket', 'overviewWatch', 'overviewResearch']) $(id).replaceChildren();
+    for (const id of ['moduleWatchRows', 'overviewMarket', 'overviewWatch', 'overviewResearch', 'modulePrice',
+      'moduleVolume', 'moduleEvidence', 'moduleItemLabel', 'moduleHealthRows']) $(id).replaceChildren();
     note.textContent = '';
   };
   window.showModulesPage = (nextPage, nextRoute) => {
@@ -557,7 +562,7 @@
     if (!sameView) Object.assign(state, {realm, league, offset: 0, scope: null});
     if (page === 'overview') {
       overviewMarket();
-      overviewResearch();
+      if (realm === 'poe1') overviewResearch();
     } else if (page === 'settings') loadHealth();
     else if (!sameView || $('moduleName').value === 'market') refresh();
   };
@@ -582,13 +587,17 @@
   $('moduleCoin').onchange=()=>{state.offset=0;refresh();};
   $('moduleHealth').addEventListener('toggle', loadHealth);
   $('moduleImportSave').onclick=async()=>{
+    const {read,realm,league}=state;
+    const name=$('moduleName').value;
+    const csrf=d.csrf;
     try {
       const file=$('moduleFile').files[0];
       if(!file||file.size>1_000_000)throw Error('請選擇小於 1 MB 的 JSON 資料檔');
       const payload=JSON.parse(await file.text());
+      if (state.read !== read) return;
       await fetchJSON('/modules/import',{method:'POST',headers:{'Content-Type':'application/json',
-        'X-CSRF-Token':d.csrf},body:JSON.stringify({name:$('moduleName').value,realm:state.realm,league:state.league,payload})});
-      await refresh();
-    } catch(error){note.textContent=error.message;}
+        'X-CSRF-Token':csrf},body:JSON.stringify({name,realm,league,payload})});
+      if (state.read === read) await refresh();
+    } catch(error){if (state.read === read) note.textContent=error.message;}
   };
 })();

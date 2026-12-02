@@ -360,8 +360,13 @@ def integer(value, minimum=0, maximum=2**53 - 1):
 
 def data(realm,league,quote,item,include_history=True,include_series=True,view=''):
     with db() as c:
-        leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION SELECT league FROM builds WHERE realm=? ORDER BY league',(realm,realm))]
-        if not league and leagues:league=leagues[0]
+        leagues=[r[0] for r in c.execute('SELECT league FROM market WHERE realm=? UNION '
+                                        "SELECT league FROM builds WHERE realm=? AND realm='poe1' ORDER BY league",
+                                        (realm,realm))]
+        if not league and leagues:
+            active = c.execute('SELECT league FROM market WHERE realm=? GROUP BY league '
+                               'ORDER BY MAX(hour) DESC, COUNT(*) DESC, league LIMIT 1', (realm,)).fetchone()
+            league = active[0] if active else leagues[0]
         p=(realm,league)
         full_market = view in ('', 'research')
         quotes=[r[0] for r in c.execute('SELECT quote FROM market WHERE realm=? AND league=? AND price > 0 GROUP BY quote ORDER BY COUNT(*) DESC LIMIT 150',p)] if full_market else []
@@ -379,7 +384,7 @@ def data(realm,league,quote,item,include_history=True,include_series=True,view='
             if (not item or item not in [r['item'] for r in market]) and market:item=market[0]['item']
             if include_series:
                 hist=[dict(r) for r in c.execute('SELECT hour,price,units FROM market WHERE realm=? AND league=? AND quote=? AND item=? ORDER BY hour DESC LIMIT 168',(*p,quote,item))][::-1]
-        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if include_history and view in ('', 'research') else []
+        builds=[dict(r) for r in c.execute('SELECT * FROM builds WHERE realm=? AND league=? ORDER BY day DESC,build,item,affix',p)] if realm == 'poe1' and include_history and view in ('', 'research') else []
     for b in builds:
         prev=next((x for x in builds if x['day']<b['day'] and all(x[k]==b[k] for k in ('build','item','affix','material'))),None)
         b['delta_pp']=100*(b['players']/b['sample']-prev['players']/prev['sample']) if prev else None
@@ -407,7 +412,8 @@ def local_item_names(realm):
 
 def market_item_ids(realm):
     with closing(db()) as c:
-        cached = c.execute('SELECT DISTINCT item FROM public_market.market WHERE realm=?', (realm,))
+        cached = c.execute('SELECT item FROM public_market.market WHERE realm=? UNION '
+                           'SELECT quote FROM public_market.market WHERE realm=?', (realm, realm))
         return set(item_catalog.bundled_ids(realm)) | {ident for ident, in cached}
 
 
@@ -513,10 +519,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(dict(items=items, warning=warning))
             if url.path == '/item-names/status':
                 warning = wait_for_catalogue(realm)
-                result = item_catalog.status(realm, storage_paths.private_root(), market_item_ids(realm))
-                return self.reply(dict(result, warning=warning))
+                directory = storage_paths.private_root()
+                result = item_catalog.status(realm, directory, market_item_ids(realm))
+                unmatched = item_catalog.unresolved_details(realm, directory, result['unresolved'],
+                    online=os.environ.get('POE_ITEM_NAMES_OFFLINE') != '1')
+                return self.reply(dict(result, warning=warning, unmatched=unmatched))
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
+                if realm == 'poe2' and options.get('name') in ('research', 'adoption', 'radar', 'estimates'):
+                    return self.reply({'error': '此分析僅適用 POE1'}, 404)
                 with REPORT_LOCK, db() as c:
                     result=dashboard.load(c,options.get('name'),realm,league,options,config('cloud_repo'))
                     if options.get('name') != 'price':
@@ -550,6 +561,8 @@ class Handler(BaseHTTPRequestHandler):
             a=json.loads(self.rfile.read(n));realm=a['realm'];league=a.get('league','').strip()
             if realm not in ('poe1','poe2'):raise ValueError('realm')
             if self.path == '/modules/import' and dashboard is not None:
+                if realm != 'poe1':
+                    return self.reply({'error': '此分析僅適用 POE1'}, 404)
                 return self.reply(dashboard.import_local(a.get('name'),realm,league,a.get('payload')))
             if self.path == '/storage':
                 with db() as c:
@@ -587,6 +600,8 @@ class Handler(BaseHTTPRequestHandler):
                         for r in ('poe1','poe2'):sync_cloud(r)
                     threading.Thread(target=both,daemon=True).start()
             elif self.path in ('/build','/build_csv'):
+                if realm != 'poe1':
+                    return self.reply({'error': '此分析僅適用 POE1'}, 404)
                 if not league:raise ValueError('請填聯盟')
                 rows=[]
                 for r in (csv.DictReader(io.StringIO(a['csv'].lstrip('\ufeff'))) if self.path=='/build_csv' else a['rows']):

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {tmpdir} = require('node:os');
 const {setTimeout: sleep} = require('node:timers/promises');
-const {chromium} = require('playwright');
+const {chromium} = require(process.env.POE_PLAYWRIGHT || 'playwright');
 
 const root = path.resolve(__dirname, '..');
 const privateRoot = fs.mkdtempSync(path.join(tmpdir(), 'poe-browser-'));
@@ -26,7 +26,7 @@ function resources(pid) {
 async function main() {
   fs.writeFileSync(path.join(privateRoot, 'browser-fixture'), '');
   const server = spawn(python, ['local/app.py'], {cwd: root, env, stdio: ['ignore','pipe','ignore']});
-  let browser;
+  let browser, page;
   try {
     const startup = new Promise((resolve, reject) => {
       server.once('error', reject);
@@ -35,18 +35,26 @@ async function main() {
     });
     await Promise.race([startup, sleep(8000).then(() => { throw Error('Server startup timed out'); })]);
     browser = await chromium.launch({executablePath: process.env.CHROMIUM_BIN, args:['--no-sandbox']});
-    const page = await browser.newPage();
+    page = await browser.newPage();
     page.setDefaultTimeout(8000);
     const requests = [], errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     page.on('request', request => requests.push(new URL(request.url())));
     const field = id => page.locator('#' + id);
     const has = (id,text) => field(id).filter({hasText:text}).waitFor();
-    const nav = route => page.locator('#navigation a[href="#' + route + '"]').click();
-    const market = route => page.locator('main > [data-page="market"] a[href="#' + route + '"]').click();
+    let game = 'poe1';
+    const nav = route => page.locator('#navigation a[href="#/' + game + '/' + route + '"]').click();
+    const market = route => page.locator('main > [data-page="market"] a[href="#/' + game + '/' + route + '"]').click();
 
     await page.goto(base + '#settings');
-    assert.equal(await page.locator('#navigation a').count(), 5);
+    const groups = [
+      ['navPoE1', ['市場總覽', '市場分析', '通貨匯率', '套利分析', '供需研究']],
+      ['navPoE2', ['市場總覽', '市場分析', '通貨匯率', '套利分析']],
+      ['navShared', ['系統設定']],
+    ];
+    for (const [group, labels] of groups) {
+      assert.deepEqual(await page.locator('[aria-labelledby="' + group + '"] a').allTextContents(), labels);
+    }
     await page.locator('#itemNameSetup > summary').click();
     await has('itemNameStatus','16／');
     await field('itemNameRealm').selectOption('poe2');
@@ -67,7 +75,7 @@ async function main() {
     await has('moduleEvidence','兩圖共用時軸');
     await field('modulePrice').locator('svg').waitFor();
     await field('moduleVolume').locator('svg').waitFor();
-    await market('rates');
+    await nav('rates');
     await field('rateHistory').locator('tbody tr').first().waitFor();
 
     await nav('arbitrage');
@@ -93,11 +101,57 @@ async function main() {
     await field('arbRecalculate').click();
     await has('arbManualResult','淨收益 3（27.2727%）');
 
-    await field('realm').selectOption('poe2');
+    game = 'poe2';
+    await nav('arbitrage');
     await page.waitForFunction(() => document.getElementById('league').value === 'PoE2 Fixture');
     assert.equal(await field('arbManual').isVisible(),false);
-    await field('realm').selectOption('poe1');
+    assert.equal(await field('arbAmount').inputValue(), '1');
+    assert.equal(await field('arbReturn').inputValue(), '0');
+    assert.equal(await page.locator('#pageScope select').count(), 0);
+    await nav('market');
+    await has('moduleStatus', 'PoE2 Fixture');
+    assert.equal(await field('moduleSearch').inputValue(), '');
+    assert.equal(await field('moduleCoin').inputValue(), 'C');
+    await field('moduleSearch').fill('Exalted Orb');
+    await field('moduleSearch').press('Enter');
+    await has('moduleResults', '崇高石 · Exalted Orb');
+    for (const name of ['research', 'radar', 'adoption', 'estimates']) {
+      const result = await page.request.get(base + 'modules?realm=poe2&name=' + name);
+      assert.equal(result.status(), 404);
+    }
+
+    let unblock;
+    const gate = new Promise(resolve => { unblock = resolve; });
+    let requested;
+    const entered = new Promise(resolve => { requested = resolve; });
+    const oldMarket = url => url.pathname === '/modules' && url.searchParams.get('realm') === 'poe2' &&
+      url.searchParams.get('name') === 'market' && url.searchParams.get('search') === '混沌石';
+    await page.route(oldMarket, async route => {
+      const data = await route.fetch();
+      requested();
+      await gate;
+      await route.fulfill({response:data});
+    });
+    await field('moduleSearch').fill('混沌石');
+    await field('moduleSearch').press('Enter');
+    await entered;
+    game = 'poe1';
+    await nav('market');
+    await has('moduleStatus', 'Browser Fixture');
+    assert.equal(await field('moduleSearch').inputValue(), '崇高石');
+    assert.equal(await field('moduleCoin').inputValue(), 'D');
+    const finished = page.waitForResponse(response => oldMarket(new URL(response.url())));
+    unblock();
+    await finished;
+    await page.unroute(oldMarket);
+    await has('moduleStatus', 'Browser Fixture');
+    assert.equal(await field('moduleResults').textContent().then(value => value.includes('PoE2 Fixture')), false);
+    await nav('arbitrage');
+    assert.equal(await field('arbAmount').inputValue(), '11');
+    assert.equal(await field('arbReturnCustom').inputValue(), '20');
+    await page.reload();
     await page.waitForFunction(() => document.getElementById('league').value === 'Browser Fixture');
+    assert.equal(await field('arbAmount').inputValue(), '11');
     await nav('research');
     await field('moduleName').selectOption('radar');
     await field('moduleGuideSearch').fill('測試');
@@ -122,6 +176,13 @@ async function main() {
       assert(requests.every(url => url.origin === base.slice(0,-1)));
       console.log(JSON.stringify({seconds, initial, end, browserRequestsDuringIdle:idleRequests}));
     }
+  } catch (error) {
+    if (page) console.error(await page.evaluate(() => ({
+      page: document.documentElement.dataset.page, scope: currentScope, realm: d.realm,
+      league: d.league, hidden: document.hidden, message: $('msg').textContent,
+      status: $('moduleStatus').textContent, requests: performance.getEntriesByType('resource').slice(-8).map(r => r.name),
+    })));
+    throw error;
   } finally {
     if (browser) await browser.close();
     if (server.exitCode == null && server.signalCode == null) {
