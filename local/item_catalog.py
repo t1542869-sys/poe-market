@@ -164,6 +164,18 @@ def installed(realm, directory):
     return read_private(directory / f'item-localizations-{realm}.json', read_import, realm)
 
 
+def source_version(realm, directory):
+    versions = []
+    for filename in ('item-names.json', f'item-localizations-{realm}.json'):
+        path = directory / filename
+        try:
+            stat = path.stat() if not path.is_symlink() else None
+        except OSError:
+            stat = None
+        versions.append(f'{stat.st_mtime_ns}:{stat.st_size}' if stat else '-')
+    return '/'.join(versions)
+
+
 def names(realm, directory=None):
     entries = builtin(realm)
     if directory is not None:

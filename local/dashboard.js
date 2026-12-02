@@ -95,7 +95,7 @@ async function load(reset = false, publicOnly = false) {
     if (revision !== loadRevision || $('realm').value !== incoming.realm) return;
     if (publicOnly && (incoming.realm !== d.realm || incoming.league !== d.league)) return;
     if (!publicOnly && ['overview', 'market', 'research', 'arbitrage'].includes(page)) {
-      const warning = await ItemNames.load(incoming.realm);
+      const warning = await ItemNames.load(incoming.realm, incoming.name_version);
       if (revision !== loadRevision || $('realm').value !== incoming.realm) return;
       if (warning) $('msg').textContent = warning;
     }
@@ -127,6 +127,8 @@ function renderMarketSettings() {
   if (feed.latest_hour != null) info.push('最新完整時段 ' + date(feed.latest_hour) +
     (feed.last_hour_status === 'zero_trades' ? '（零成交）' : ''));
   if (feed.last_success_at != null) info.push('本機最後成功 ' + date(feed.last_success_at));
+  if (feed.names_checked) info.push('該時段雙語名稱 ' +
+    (feed.names_checked - feed.names_missing) + '／' + feed.names_checked);
   if (feed.upstream_success_at != null) info.push('雲端最後成功 ' + date(feed.upstream_success_at));
   if (feed.pending_hour != null) info.push((feed.state === 'missing' ? '缺少時段 ' : '待同步時段 ') + date(feed.pending_hour));
   if (feed.retry_at != null) info.push('暫緩至 ' + date(feed.retry_at));

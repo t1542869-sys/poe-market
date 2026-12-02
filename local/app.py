@@ -105,8 +105,15 @@ def ingest(realm, hour, data, cursor_key=None, repo=''):
         c.execute('INSERT OR REPLACE INTO public_market.cached_hours VALUES(?,?,?,?)',
                   (realm,hour,repo,observed))
         if cursor_key is not None:
+            ids = {ident for market in markets for ident in market['market_pair']}
+            try:
+                labels = local_item_names(realm)
+            except (OSError, ValueError):
+                labels = item_catalog.builtin(realm)
             progress = dict(latest_hour=hour, last_success_at=int(time.time()),
-                            last_hour_status=market_data.hour_status(markets))
+                            last_hour_status=market_data.hour_status(markets),
+                            names_checked=len(ids),
+                            names_missing=sum(not item_catalog.bilingual(labels.get(ident)) for ident in ids))
             c.executemany('INSERT OR REPLACE INTO config VALUES(?,?)', [
                 (cursor_key, str(hour + HOUR)),
                 (progress_key(realm, repo), json.dumps(progress)),
@@ -389,6 +396,7 @@ def data(realm,league,quote,item,include_history=True,include_series=True,view='
     return dict(cloud_repo=repo, realm=realm, league=league, leagues=leagues, quotes=quotes,
                 quote=quote, item=item, last=last, market=market, hist=hist,
                 builds=builds, status=feed['status'], market_feed=feed,
+                name_version=item_catalog.source_version(realm, storage_paths.private_root()),
                 enabled=config('enabled_'+realm)=='1')
 
 def local_item_names(realm):

@@ -24,8 +24,10 @@ class ItemCatalogTests(unittest.TestCase):
             target.write_text(json.dumps(data))
             self.assertEqual(item_catalog.names('poe2', root)[ident]['zh'], '測試石')
             self.assertNotIn(ident, item_catalog.names('poe1', root))
+            previous = item_catalog.source_version('poe2', root)
             data['realms']['poe2'][ident]['en'] = 'Updated Fixture Orb'
             target.write_text(json.dumps(data))
+            self.assertNotEqual(item_catalog.source_version('poe2', root), previous)
             self.assertEqual(item_catalog.names('poe2', root)[ident]['en'], 'Updated Fixture Orb')
 
     def test_requires_source_and_rejects_private_or_duplicate_fields(self):

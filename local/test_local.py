@@ -36,6 +36,21 @@ class Tests(unittest.TestCase):
             app.save('cloud_repo','test/repo'); manifest={'version':1,'realms':{'poe2':{'first':h,'next':h+3600,'status':'ok'}}}
             with patch.object(app.time, 'time', return_value=h+3600), patch.object(app,'github_json',side_effect=[manifest,{**payload(10,100),'next_change_id':h+3600}]):app.sync_cloud('poe2')
             self.assertEqual(app.data('poe2','Test','b','a')['market'][0]['price'],10)
+    def test_hourly_sync_checks_bilingual_ids_without_blocking_market(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'DB', Path(tmp) / 'db.sqlite'), \
+                patch.dict('os.environ', POE_PRIVATE_ROOT=tmp):
+            app.init()
+            coin = app.market_data.COINS['C']
+            missing = 'Metadata/Items/Currency/NewFixture'
+            hour = 1_800_000_000
+            app.ingest('poe1', hour, {'markets': [
+                {'league': 'L', 'market_pair': [coin, missing], 'volume_traded': {coin: 2, missing: 1}},
+            ]}, 'test-cursor')
+            result = app.data('poe1', 'L', '', '', view='settings')
+            self.assertEqual((result['market_feed']['names_checked'], result['market_feed']['names_missing']), (2, 1))
+            self.assertIn(missing, app.market_item_ids('poe1'))
+            self.assertNotIn(missing, app.market_item_ids('poe2'))
+
     def test_direct_exchange_and_triangles(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'DB', Path(tmp) / 'db.sqlite'):
             app.init()

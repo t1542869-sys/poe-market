@@ -1,0 +1,22 @@
+# PoE Analytics 下一階段驗收
+
+基底為 PR #20 的 `1cfe6e3`。本報告區分已發布的 GGG 資料、重播驗證及合成測試。
+
+## P0 雙語名稱及資料授權
+
+以公開行情 `a07f61a` 的兩代各 22 個完整小時、與既有觀測 ID 的聯集驗證。清潔安裝為 PoE1 **16／938**、PoE2 **6／674**。先前已安裝的固定版本本機字典分別為 **938／938**、**674／674**，未從網路重新取得或提交任何全量語言檔。合格的本機字典仍以完整 Metadata ID 及遊戲版本隔離。每次同步完整行情會核對該小時的所有 ID，設定頁可核對觀測全集及缺少名稱的 ID。已合法部署的本機檔更新後，切頁會重新讀取名稱。[原始行情](https://github.com/t1542869-sys/poe-market/tree/a07f61a/market)
+
+| 工具 | 資料、載入及更新 | 可重用範圍 |
+| --- | --- | --- |
+| PathOfExile_Translated | 將 RePoE 的遊戲語言表轉成按版本發布的 JSON。已核對版本含 PoE1 英文與繁中、PoE2 英文 | MIT 為程式授權。來源聲明文字出自遊戲，自動使用及再分發全量文字的授權仍待確認。[來源](https://github.com/gw1108/PathOfExile_Translated) |
+| RePoE | 由客戶端資料與解析器產生 JSON，發布端可事先產生版本化資料；ackness 的衍生版另有來源收據與 SHA-256 | 解析器 MIT 與資料權限需要分別核對。來源收據確認出處，遊戲資料權利仍屬 GGG。[上游](https://github.com/repoe-fork/repoe) · [版本格式與權利聲明](https://github.com/ackness/repoe) |
+| poe2-zh-cn-stats | 用固定的客戶端語言輸入產生詞綴字典。已核對版本中的國際服繁中 `base_items.json` 可用於本機 ID 比對 | 來源註記可供追溯。全量遊戲文字的自動下載及再分發許可仍待確認。[固定版本](https://github.com/ackness/poe2-zh-cn-stats/tree/6587db723a8c6334953c2b8fd141900a8550427d) |
+| Exilence CE | 使用遊戲倉庫快照與 poe.ninja 價格估值。beta.4 的測試資料含倉庫與估價樣本 | AGPL-3.0 為程式授權。已公開的流程無法提供兩代同一 ID 的完整雙語字典。[來源](https://github.com/exilence-ce/exilence-ce/tree/v2.0.0-beta.4) |
+| Xiletrade | 隨工具攜帶多語系解析資源，依玩家客戶端語言做物品辨識及查價 | 語系表標示繁中來源為 Garena。國際服兩代的完整 GGG ID 對應及可再使用權限未獲證實。[語系表](https://github.com/maxensas/xiletrade/blob/master/LANGUAGES.md) |
+| Path of Building Community | 啟動後載入隨程式提供的建置資料。匯出工具更新 `src/Data` | 可互通的是玩家明確授權的建置匯出。隨附資料無法證明有兩代全量雙語資料再分發權。[專案](https://github.com/PathOfBuildingCommunity/PathOfBuilding) · [程式授權](https://github.com/PathOfBuildingCommunity/PathOfBuilding/blob/dev/LICENSE.md) |
+| Path of Building Community PoE2 | DatView／匯出腳本使用 GGPK 或 Steam 安裝資源產生本機 Lua 表 | 建置匯出可保留為獲授權證據。用遊戲檔案自動抽取資料另受 GGG 第三方政策限制。[貢獻指南](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/dev/CONTRIBUTING.md) |
+| ExileData | 按版本提供自客戶端抽取的靜態 JSON | 本次未找到兩代完整雙語對照及底層 GGG 文字的自動使用授權。[來源說明](https://docs.exiledata.dev/sources) |
+
+**自動初始化仍待授權。** GGG 的正式資料匯出只有樹資料，Currency Exchange 提供交易對和數量。現行第三方政策限制未列出的內部端點及直接互動遊戲檔案。若僅取得本機使用授權，可以由受授權的安裝者預置現有格式的字典，使用者開啟程式即可使用。[資料匯出](https://www.pathofexile.com/developer/docs/data) · [第三方政策](https://www.pathofexile.com/developer/docs) · [使用條款](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy)
+
+**申請步驟。** 在官方支援頁提出資料使用詢問，附專案網址、非商業用途、兩代範圍、完整 Metadata ID、`en` 與 `zh-Hant`、所需版本歷史、僅於版本變動時請求及校驗的設計。分項請 GGG 書面確認自動下載、留存期限、更新、應用內顯示、公開再分發與署名要求，並指定允許使用的資料端點或版本封存。官方開發頁目前暫停受理新 API 應用，取得書面回覆是上線前提。獲准後以固定版本和 SHA-256 驗證完整性，先對兩代觀測全集驗收，通過才原子替換本機字典。[官方支援](https://www.pathofexile.com/support) · [應用登記狀態](https://www.pathofexile.com/developer/docs#registering-your-application)

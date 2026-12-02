@@ -39,20 +39,23 @@ const ItemNames = (() => {
     return {rows, names};
   }
 
-  function load(realm) {
-    if (!pending.has(realm)) {
-      pending.set(realm, fetch('/item-names?' + new URLSearchParams({realm})).then(response => {
+  function load(realm, version) {
+    let request = pending.get(realm);
+    if (!request || request.version !== version) {
+      request = {version};
+      pending.set(realm, request);
+      request.promise = fetch('/item-names?' + new URLSearchParams({realm})).then(response => {
         if (!response.ok) throw Error('名稱資料無法載入');
         return response.json();
       }).then(result => {
-        tables.set(realm, index(result.items));
+        if (pending.get(realm) === request) tables.set(realm, index(result.items));
         return result.warning || '';
       }).catch(() => {
-        pending.delete(realm);
+        if (pending.get(realm) === request) pending.delete(realm);
         return '名稱資料無法載入，請在「系統設定」查看名稱覆蓋';
-      }));
+      });
     }
-    return pending.get(realm);
+    return request.promise;
   }
 
   function search(realm, ids, query, limit = 80) {
