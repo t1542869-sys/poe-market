@@ -4,7 +4,7 @@
 
 ## P0 雙語名稱及資料授權
 
-以公開行情 `a07f61a` 的兩代各 22 個完整小時、與既有觀測 ID 的聯集驗證。清潔安裝為 PoE1 **16／938**、PoE2 **6／674**。先前已安裝的固定版本本機字典分別為 **938／938**、**674／674**，未從網路重新取得或提交任何全量語言檔。合格的本機字典仍以完整 Metadata ID 及遊戲版本隔離。每次同步完整行情會核對該小時的所有 ID，設定頁可核對觀測全集及缺少名稱的 ID。已合法部署的本機檔更新後，切頁會重新讀取名稱。[原始行情](https://github.com/t1542869-sys/poe-market/tree/a07f61a/market)
+先前以公開行情 `a07f61a` 的兩代各 22 個完整小時及既有觀測 ID 聯集比對。當時全新安裝為 PoE1 **16／938**、PoE2 **6／674**，已有完整本機字典的環境為 **938／938**、**674／674**。[歷史驗收行情](https://github.com/t1542869-sys/poe-market/tree/a07f61a/market)
 
 | 工具 | 資料、載入及更新 | 可重用範圍 |
 | --- | --- | --- |
@@ -17,9 +17,8 @@
 | Path of Building Community PoE2 | DatView／匯出腳本使用 GGPK 或 Steam 安裝資源產生本機 Lua 表 | 建置匯出可保留為獲授權證據。用遊戲檔案自動抽取資料另受 GGG 第三方政策限制。[貢獻指南](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/blob/dev/CONTRIBUTING.md) |
 | ExileData | 按版本提供自客戶端抽取的靜態 JSON | 本次未找到兩代完整雙語對照及底層 GGG 文字的自動使用授權。[來源說明](https://docs.exiledata.dev/sources) |
 
-**自動初始化仍待授權。** GGG 的正式資料匯出只有樹資料，Currency Exchange 提供交易對和數量。現行第三方政策限制未列出的內部端點及直接互動遊戲檔案。若僅取得本機使用授權，可以由受授權的安裝者預置現有格式的字典，使用者開啟程式即可使用。[資料匯出](https://www.pathofexile.com/developer/docs/data) · [第三方政策](https://www.pathofexile.com/developer/docs) · [使用條款](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy)
+全新私人資料目錄啟動時，程式從固定版本的上游 GitHub 靜態檔下載，驗證原始 SHA-256 後寫入本機快取。以 `660153c` 的公開行情及既有觀測 ID 聯集驗收，PoE1 **945／945**、PoE2 **676／676**，逐筆比對完整 Metadata ID 的雙語名稱，並在 Chromium 核對兩代市場的中英文搜尋及自選、套利路徑、流派裝備分析顯示。再次啟動沿用本機快取。每次同步完整行情會核對該小時的所有 ID，設定頁會列出缺少名稱的 ID。資料來源與著作權聲明保留在本機說明。[本輪驗收行情](https://github.com/t1542869-sys/poe-market/tree/660153c/market) · [本機說明](../local/README.txt)
 
-**申請步驟。** 在官方支援頁提出資料使用詢問，附專案網址、非商業用途、兩代範圍、完整 Metadata ID、`en` 與 `zh-Hant`、所需版本歷史、僅於版本變動時請求及校驗的設計。分項請 GGG 書面確認自動下載、留存期限、更新、應用內顯示、公開再分發與署名要求，並指定允許使用的資料端點或版本封存。官方開發頁目前暫停受理新 API 應用，取得書面回覆是上線前提。獲准後以固定版本和 SHA-256 驗證完整性，先對兩代觀測全集驗收，通過才原子替換本機字典。[官方支援](https://www.pathofexile.com/support) · [應用登記狀態](https://www.pathofexile.com/developer/docs#registering-your-application)
 
 ## P1 真實市場量價驗證
 

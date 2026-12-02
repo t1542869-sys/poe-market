@@ -332,6 +332,8 @@ def update(realm):
 
 
 def worker():
+    for thread in NAME_BOOTSTRAP.values():
+        thread.join()
     while True:
         for realm in market_data.REALMS:
             if config('enabled_' + realm) == '1':
@@ -409,6 +411,26 @@ def market_item_ids(realm):
         return set(item_catalog.bundled_ids(realm)) | {ident for ident, in cached}
 
 
+NAME_BOOTSTRAP = {}
+NAME_WARNINGS = {}
+
+
+def load_startup_catalogue(realm):
+    try:
+        result = item_catalog.initialize(realm, storage_paths.private_root(), market_item_ids(realm))
+        if result['unresolved']:
+            NAME_WARNINGS[realm] = '固定版本字典未涵蓋所有觀測道具，既有字典已保留。'
+    except (OSError, ValueError, sqlite3.Error):
+        NAME_WARNINGS[realm] = '雙語名稱初始化或來源驗證失敗，已保留本機資料，下次啟動會重試。'
+
+
+def wait_for_catalogue(realm):
+    thread = NAME_BOOTSTRAP.get(realm)
+    if thread is not None:
+        thread.join()
+    return NAME_WARNINGS.get(realm)
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(15)
@@ -479,16 +501,14 @@ class Handler(BaseHTTPRequestHandler):
                                         query.get('series') != ['0'], query.get('view', [''])[0]), csrf=CSRF))
         try:
             if url.path == '/item-names':
-                result = {}
-                try:
-                    result['items'] = local_item_names(realm)
-                except (ValueError, OSError):
-                    result.update(items=item_catalog.builtin(realm), warning='本機名稱檔無法使用，請在系統設定查看名稱覆蓋')
-                result['items'] = {ident: dict(zh=row['zh'], en=row['en'])
-                                   for ident, row in result['items'].items() if item_catalog.bilingual(row)}
-                return self.reply(result)
+                warning = wait_for_catalogue(realm)
+                items = {ident: dict(zh=row['zh'], en=row['en'])
+                         for ident, row in local_item_names(realm).items() if item_catalog.bilingual(row)}
+                return self.reply(dict(items=items, warning=warning))
             if url.path == '/item-names/status':
-                return self.reply(item_catalog.status(realm, storage_paths.private_root(), market_item_ids(realm)))
+                warning = wait_for_catalogue(realm)
+                result = item_catalog.status(realm, storage_paths.private_root(), market_item_ids(realm))
+                return self.reply(dict(result, warning=warning))
             if url.path == '/modules' and dashboard is not None:
                 options = {key:values[0] for key,values in query.items()}
                 with REPORT_LOCK, db() as c:
@@ -583,6 +603,11 @@ if __name__=='__main__':
         server.server_close()
         raise SystemExit('私人資料夾或舊資料庫無法安全搬移。請關閉舊版並確認備份及權限。') from None
     init()
+    if os.environ.get('POE_ITEM_NAMES_OFFLINE') != '1':
+        for realm in market_data.REALMS:
+            thread = threading.Thread(target=load_startup_catalogue, args=(realm,), daemon=True)
+            NAME_BOOTSTRAP[realm] = thread
+            thread.start()
     threading.Thread(target=worker, daemon=True).start()
     print('PoE Analytics: http://127.0.0.1:8765', flush=True)
     if '--open' in sys.argv:webbrowser.open('http://127.0.0.1:8765')

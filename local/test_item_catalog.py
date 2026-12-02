@@ -1,8 +1,10 @@
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 from local import item_catalog
 
@@ -13,6 +15,39 @@ UNICODE = 'Metadata/items/Fixture/Mjölner'
 
 
 class ItemCatalogTests(unittest.TestCase):
+    def test_initialize_verifies_pins_and_keeps_existing_names(self):
+        raw = {
+            'english': json.dumps({SAME:'First', OTHER:'Second'}).encode(),
+            'traditional': json.dumps({SAME:'第一個', OTHER:'第二個'}).encode(),
+        }
+        sources = {lang: (lang, hashlib.sha256(data).hexdigest()) for lang, data in raw.items()}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(item_catalog.SOURCES, {'poe1':sources}):
+            root = Path(tmp)
+            item_catalog.install('poe1', root, json.dumps({SAME:'Local First'}),
+                                 json.dumps({SAME:'本機第一個'}), {SAME})
+            manual = root/'item-localizations-poe1.json'
+            original = manual.read_bytes()
+            fetch = Mock(side_effect=raw.__getitem__)
+            result = item_catalog.initialize('poe1', root, {SAME, OTHER}, fetch)
+            self.assertTrue(result['pinned'])
+            self.assertEqual(result['unresolved'], [])
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(manual.read_bytes(), original)
+            self.assertEqual(item_catalog.names('poe1', root)[SAME]['en'], 'Local First')
+            self.assertEqual(item_catalog.names('poe1', root)[OTHER]['zh'], '第二個')
+            fetch.reset_mock()
+            item_catalog.initialize('poe1', root, {SAME, OTHER}, fetch)
+            fetch.assert_not_called()
+
+            cache = root/'item-defaults-poe1.json'
+            previous = cache.read_bytes()
+            result = item_catalog.initialize('poe1', root, {SAME, OTHER, UNICODE}, fetch)
+            self.assertEqual(result['unresolved'], [UNICODE])
+            self.assertEqual(cache.read_bytes(), previous)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                item_catalog.initialize('poe1', root, {UNICODE}, lambda _: b'not the pinned bytes')
+            self.assertEqual(cache.read_bytes(), previous)
+
     def test_names_refresh_and_stay_in_the_selected_game(self):
         ident = 'Metadata/Items/Currency/Fixture'
         with tempfile.TemporaryDirectory() as temp:

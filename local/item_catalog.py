@@ -8,14 +8,15 @@ from pathlib import Path
 import re
 import unicodedata
 from tempfile import NamedTemporaryFile
+from urllib.request import Request
 
 if __package__:
     from .market_data import MARKET_LIMIT, REALMS
-    from .safe_http import decompress_limited, read_limited
+    from .safe_http import decompress_limited, open_https, read_limited
     from .storage_paths import prepare_directory, private_root, secure_file
 else:
     from market_data import MARKET_LIMIT, REALMS
-    from safe_http import decompress_limited, read_limited
+    from safe_http import decompress_limited, open_https, read_limited
     from storage_paths import prepare_directory, private_root, secure_file
 
 ID = re.compile(r'Metadata/(?:Items|items)/[\w.-]+(?:/[\w.-]+)*')
@@ -160,14 +161,22 @@ def read_import(path, mtime, size, realm):
     return data
 
 
-def installed(realm, directory):
-    return read_private(directory / f'item-localizations-{realm}.json', read_import, realm)
+def import_path(realm, directory, managed):
+    label = 'defaults' if managed else 'localizations'
+    return directory / f'item-{label}-{realm}.json'
+
+
+def installed(realm, directory, *, managed=False):
+    try:
+        return read_private(import_path(realm, directory, managed), read_import, realm)
+    except (OSError, ValueError):
+        return {}
 
 
 def source_version(realm, directory):
     versions = []
-    for filename in ('item-names.json', f'item-localizations-{realm}.json'):
-        path = directory / filename
+    for path in (directory / 'item-names.json', import_path(realm, directory, True),
+                 import_path(realm, directory, False)):
         try:
             stat = path.stat() if not path.is_symlink() else None
         except OSError:
@@ -179,6 +188,7 @@ def source_version(realm, directory):
 def names(realm, directory=None):
     entries = builtin(realm)
     if directory is not None:
+        entries.update(installed(realm, directory, managed=True).get('items', {}))
         try:
             entries.update(read_private(directory / 'item-names.json', read_catalog).get(realm, {}))
         except (OSError, ValueError):
@@ -191,7 +201,7 @@ def names(realm, directory=None):
 
 def status(realm, directory, observed):
     entries = names(realm, directory)
-    data = installed(realm, directory)
+    data = installed(realm, directory, managed=True) or installed(realm, directory)
     missing = sorted(ident for ident in observed if not bilingual(entries.get(ident)))
     return dict(observed=len(observed), bilingual=len(observed)-len(missing), unresolved=missing,
                 catalogue=sum(bool(bilingual(row)) for row in entries.values()),
@@ -212,7 +222,7 @@ def input_labels(text):
     return labels
 
 
-def install(realm, directory, english, traditional, observed):
+def install(realm, directory, english, traditional, observed, *, managed=False):
     if realm not in REALMS:
         raise ValueError('請選擇 PoE1 或 PoE2')
     directory = private_root(directory)
@@ -242,7 +252,7 @@ def install(realm, directory, english, traditional, observed):
     if len(output) > LIMIT:
         raise ValueError('合併名稱檔超出大小上限')
     prepare_directory(directory)
-    target = directory / f'item-localizations-{realm}.json'
+    target = import_path(realm, directory, managed)
     secure_file(target)
     with NamedTemporaryFile(dir=directory, delete=False) as file:
         temporary = Path(file.name)
@@ -253,6 +263,28 @@ def install(realm, directory, english, traditional, observed):
         finally:
             temporary.unlink(missing_ok=True)
     return dict(saved=True, **status(realm, directory, observed))
+
+
+def download_source(url):
+    request = Request(url, headers={'User-Agent': 'PoE-Analytics bilingual dictionary',
+                                    'Accept': 'application/json'})
+    with open_https(request, 'raw.githubusercontent.com', timeout=12) as stream:
+        return read_limited(stream, INPUT_LIMIT)
+
+
+def initialize(realm, directory, observed, fetch=download_source):
+    """Use the local catalogue when complete, otherwise install the pinned defaults."""
+    directory = private_root(directory)
+    current = status(realm, directory, observed)
+    if not current['unresolved']:
+        return current
+    texts = {}
+    for language, (url, expected_hash) in SOURCES[realm].items():
+        raw = fetch(url)
+        if hashlib.sha256(raw).hexdigest() != expected_hash:
+            raise ValueError('名稱來源的 SHA-256 與固定版本不符')
+        texts[language] = raw.decode('utf-8')
+    return install(realm, directory, texts['english'], texts['traditional'], observed, managed=True)
 
 
 @lru_cache(maxsize=2)

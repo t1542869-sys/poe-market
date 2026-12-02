@@ -95,7 +95,8 @@ const ItemNames = (() => {
     const versions = Object.values(result.hashes || {});
     const version = versions.length ? '　' + (result.pinned ? '已核對建議版本' : '本機版本') +
       ' · ' + versions.map(sha => sha.slice(0, 8)).join(' / ') : '';
-    status.textContent = '市場名稱 ' + result.bilingual + '／' + result.observed + '。' + total + version;
+    status.textContent = '市場名稱 ' + result.bilingual + '／' + result.observed + '。' + total + version +
+      (result.warning ? '　' + result.warning : '');
     el('itemNameUnresolved').hidden = !unresolved.length;
     el('itemNameMissing').value = unresolved.join('\n');
   }

@@ -26,7 +26,7 @@ def main():
 
     with TemporaryDirectory() as temporary:
         profile = Path(temporary) / 'fresh'
-        env = dict(os.environ, POE_PRIVATE_ROOT=str(profile), PYTHONUTF8='1')
+        env = dict(os.environ, POE_PRIVATE_ROOT=str(profile), POE_ITEM_NAMES_OFFLINE='1', PYTHONUTF8='1')
         server = subprocess.Popen([sys.executable, 'local/app.py'], cwd=ROOT, env=env)
         try:
             deadline = monotonic() + 15

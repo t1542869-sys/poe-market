@@ -9,7 +9,7 @@ const {chromium} = require('playwright');
 
 const root = path.resolve(__dirname, '..');
 const privateRoot = fs.mkdtempSync(path.join(tmpdir(), 'poe-browser-'));
-const env = {...process.env, POE_PRIVATE_ROOT: privateRoot, POE_REPORT_FIXTURE_ROOT: root};
+const env = {...process.env, POE_PRIVATE_ROOT: privateRoot, POE_REPORT_FIXTURE_ROOT: root, POE_ITEM_NAMES_OFFLINE: '1'};
 const python = process.env.POE_PYTHON || 'python3';
 const base = 'http://127.0.0.1:8765/';
 const coin = 'Metadata/Items/Currency/CurrencyRerollRare';
