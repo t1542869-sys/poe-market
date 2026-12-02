@@ -26,3 +26,11 @@
 以 `python3 -m market_tools.verify_archive --market <封存目錄>` 對同一版本的兩代公開歷史重播，從原始雙側成交量獨立重算價格及變化。PoE1 覆蓋 5 個聯盟、PoE2 覆蓋 7 個聯盟。最新完整時段共核對 1,393 筆 PoE1 及 882 筆 PoE2 的直接 C／D 行情。全窗口分別觀察到 1,372 與 3,820 次「相鄰小時絕對價變至少 50%、較小一側成交量最多 5 件」的案例。最新小時相對量至少 5 倍的直接行情分別有 117 與 46 筆。門檻只用於診斷樣本。介面在低量直接成交的明細提示均價易波動。
 
 來源的 22 小時連續。重播確認有交易對明確零成交與單一交易對未回報，並在暫存 SQLite 隔離一個真實時段，核對缺檔與恢復後的歷史值。此封存未滿 24 小時，長區間比較在本次重播如實顯示缺值。7 天視窗、跨遊戲及聯盟隔離仍由回歸測試覆蓋。[真實封存](https://github.com/t1542869-sys/poe-market/tree/a07f61a/market)
+
+## P2 三角路徑驗證
+
+路徑明細逐段顯示可支持的理論本金容量。建議篩選本金上限為瓶頸除以倍數後向下取整。可按需查看所選路徑截至該小時的前 24 小時，逐小時重算收益率及瓶頸，區分零成交、交易對未回報與缺檔，並標示單次、重複或連續達標。回看的是目前選定路徑，並非在每個歷史時間點盲選策略的績效。
+
+以 `python3 -m market_tools.verify_archive --market <封存目錄> --arbitrage` 獨立重算最後 3 個小時的 45 條路徑和逐時歷史。PoE1 通過 27 條，涵蓋 Covens、Hardcore Covens 與 Standard。PoE2 通過 18 條，涵蓋 Forbidden Rites、Runes of Aldur。封存重播含 44 小時雙代資料及量價檢查，Linux 5.30 秒、CPU 約 4.85 秒、峰值 RSS 74,564 KiB，含測試程式及兩代資料。路徑階段各用 0.47 及 0.40 秒。收益是歷史理論值。
+
+封存各代分別有 39,315／37,486 筆交易對含最高最低比率及庫存欄位。這些聚合只適合描述該小時歷史條件，無法還原當前訂單簿、連續可成交價或同一瞬間三段的深度。參考工具的路徑分段與整數試算值得保留。供給深度仍以本工具的歷史瓶頸與遊戲內手填報價分開呈現。[Divine Tendies](https://www.divinetendies.com/dashboard) · [PoE2 Market Arbitrage Desk](https://github.com/Ifan24/poe2-market-arbitrage-desk) · [lilmarket](https://poe2.lilmarket.io/arbitrage/) · [GGG 欄位](https://www.pathofexile.com/developer/docs/reference#currencyexchange)

@@ -49,7 +49,7 @@
       const volume = row.volume;
       let input = data.amount;
       const legs = document.createElement('table');
-      table(legs, ['交換', '每單位兌換', '理論投入', '理論取得', '兩側成交量', '折合起始幣成交量'],
+      table(legs, ['交換', '每單位兌換', '理論投入', '理論取得', '兩側成交量', '理論本金容量（起始幣）'],
         row.legs.map(([rate, paid, received], index) => {
           const from = label(row.path[index]), to = label(row.path[index + 1]);
           const output = input * rate;
@@ -68,8 +68,60 @@
       detail.append(textElement('p', utc(data.hour) + ' ｜ 起始幣 ' + currency + ' ｜ 本金是瓶頸成交量的 ' +
         percentage(data.amount / volume * 100)), legs, textElement('p', history.join(' ｜ ')),
         textElement('p', '匯率波動為前三個小時各段匯率相對本時段的最大偏差。'));
+      detail.append(textElement('p', data.multiple > 0 ?
+        '按 ' + fmt(data.multiple) + ' 倍門檻的篩選本金上限 ' + fmt(Math.floor(volume / data.multiple), 0) + ' ' + currency :
+        '目前未設定成交量倍數。'));
+      detail.append(routeHistoryPanel(row, data));
     });
     return detail;
+  }
+
+  function routeHistoryPanel(row, data) {
+    const panel = document.createElement('details');
+    panel.append(textElement('summary', '查看此路徑過去 24 小時'));
+    const body = document.createElement('div');
+    panel.append(body);
+    let loaded = false;
+    const scope = {realm, league};
+    panel.addEventListener('toggle', async () => {
+      if (!panel.open || loaded) return;
+      loaded = true;
+      const request = revision;
+      const current = () => request === revision && panel.isConnected && !filtersPending;
+      body.textContent = '讀取路徑歷史…';
+      try {
+        const query = new URLSearchParams({...scope, mode: 'route_history', path: JSON.stringify(row.path), end: data.hour});
+        const response = await fetch('/exchange?' + query), report = await response.json();
+        if (!current()) {
+          loaded = false;
+          return;
+        }
+        if (!response.ok) throw Error(report.error || '路徑歷史讀取失敗');
+        const qualify = point => point.state === 'trades' && point.ratio > 1 + 1e-10 &&
+          (point.ratio - 1) * 100 + 1e-8 >= data.minimum_return && point.volume >= data.minimum_volume;
+        const available = report.rows.filter(point => point.state === 'trades').length;
+        const matched = report.rows.filter(qualify).length;
+        const consecutive = report.rows.some((point, i) => i > 0 && qualify(point) && qualify(report.rows[i - 1]));
+        const summary = matched === 0 ? '未達條件' : matched === 1 ? '窗口內僅一次' :
+          consecutive ? '有連續時段達標' : '多次出現但未連續';
+        body.textContent = summary + ' ｜ 價差及本金門檻達標 ' + matched + '／' + available +
+          ' 個三段皆有成交的小時。這是回看目前路徑的歷史觀察，實際成交仍須核對遊戲內報價。';
+        const grid = document.createElement('table');
+        table(grid, ['資料時間', '狀態', '理論收益率', '瓶頸（起始幣）', '價差及本金門檻'],
+          report.rows.slice().reverse().map(point => [
+            utc(point.hour), ({trades:'三段有成交', zero_trades:'至少一段零成交',
+              unreported:'至少一段未回報', missing:'缺檔'})[point.state],
+            point.ratio == null ? '未知' : percentage((point.ratio - 1) * 100),
+            point.volume == null ? '未知' : quantity(point.volume) + ' ' + label(row.path[0]),
+            point.state !== 'trades' ? '未知' : qualify(point) ? '達標' : '未達',
+          ]));
+        body.append(grid);
+      } catch (error) {
+        if (current()) body.textContent = error.message;
+        loaded = false;
+      }
+    });
+    return panel;
   }
 
   function arbitrationRows(data) {

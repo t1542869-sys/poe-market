@@ -1,6 +1,7 @@
 """Direct hourly exchange rates and theoretical triangles from the existing GGG cache."""
 
 from collections import OrderedDict, defaultdict
+import json
 from math import isfinite
 from threading import RLock
 
@@ -146,8 +147,48 @@ def history(db, realm, league, hour, expected, query):
                 items=items, targets=targets, source=source, target=target, history=series)
 
 
+def route_history(db, realm, league, expected, query):
+    path = json.loads(query.get('path', 'null'))
+    end = int(query.get('end', '-1'))
+    if (type(path) is not list or len(path) != 4 or
+            any(type(item) is not str or not 0 < len(item) <= 300 for item in path) or
+            path[0] != path[3] or len(set(path[:3])) != 3 or
+            end < 0 or end % HOUR or end > expected):
+        raise ValueError('路徑或時段無效')
+    start = end - 23 * HOUR
+    pairs = list(zip(path, path[1:]))
+    books = {hour: {} for hour, in db.execute(
+        'SELECT hour FROM public_market.cached_hours WHERE realm=? AND hour BETWEEN ? AND ?', (realm, start, end))}
+    for hour, item, quote, units, received in db.execute("""
+        SELECT hour,item,quote,units,quote_units FROM public_market.market
+        WHERE realm=? AND league=? AND hour BETWEEN ? AND ?
+          AND (item,quote) IN ((?,?),(?,?),(?,?))
+    """, (realm, league, start, end, *(item for pair in pairs for item in pair))):
+        if hour in books:
+            books[hour][item, quote] = (units, received)
+    rows = []
+    for hour in range(start, end + HOUR, HOUR):
+        if hour not in books:
+            rows.append(dict(hour=hour, state='missing'))
+            continue
+        legs = [books[hour].get(pair) for pair in pairs]
+        if (0, 0) in legs:
+            rows.append(dict(hour=hour, state='zero_trades'))
+        elif not all(leg and all(value and value > 0 for value in leg) for leg in legs):
+            rows.append(dict(hour=hour, state='unreported'))
+        else:
+            ratio, sizes = 1, []
+            for units, received in legs:
+                sizes.append(units / ratio)
+                ratio *= received / units
+            rows.append(dict(hour=hour, state='trades', ratio=ratio, volume=min(sizes)))
+    return dict(status='ok', hour=end, path=path, rows=rows)
+
+
 def load(db, database, realm, league, query, now):
     expected = now // HOUR * HOUR - HOUR
+    if query.get('mode') == 'route_history':
+        return route_history(db, realm, league, expected, query)
     hour = db.execute('SELECT MAX(hour) FROM public_market.cached_hours WHERE realm=? AND hour<=?',
                       (realm, expected)).fetchone()[0]
     if hour is None:
@@ -197,5 +238,5 @@ def load(db, database, realm, league, query, now):
 
         # A volume and a bankroll are in the group's native currency. Rank only within that currency.
         rows = [row for group in groups for row in sorted(group, key=rank)[:limit]]
-        return dict(status='ok', hour=hour, items=sorted(current.edges), amount=amount,
-                    total=total, groups=counts, rows=rows)
+        return dict(status='ok', hour=hour, items=sorted(current.edges), amount=amount, multiple=multiple,
+                    minimum_return=minimum, minimum_volume=minimum_volume, total=total, groups=counts, rows=rows)

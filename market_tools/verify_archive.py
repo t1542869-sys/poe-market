@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
+from time import perf_counter, process_time
 
 from local import app, market_data
 from market_tools import client_view
@@ -126,9 +127,52 @@ def audit_market(db, realm, archive):
                 counts=dict(counts), examples=examples)
 
 
+def audit_routes(db, realm, archive):
+    wall, cpu = perf_counter(), process_time()
+    verified, examples, scopes = 0, [], set()
+    for hour in sorted(archive)[-3:]:
+        book = archive[hour]
+        for league in sorted({pair[0] for pair in book}):
+            routes = app.exchange.load(db, app.DB, realm, league, {}, hour + market_data.HOUR)
+            if not routes['rows']:
+                continue
+            sample = routes['rows'][:3]
+            scopes.add(league)
+            for row in sample:
+                path = row['path']
+                def raw_metrics(at):
+                    rate, capacities = Fraction(1), []
+                    for a, b in zip(path, path[1:]):
+                        units, received = archive.get(at, {}).get((league, a, b), (0, 0))
+                        if not units or not received:
+                            return None
+                        capacities.append(Fraction(units) / rate)
+                        rate *= Fraction(received, units)
+                    return float(rate), float(min(capacities))
+
+                ratio, bottleneck = raw_metrics(hour)
+                assert math.isclose(ratio, row['ratio']) and math.isclose(bottleneck, row['volume'])
+                history = app.exchange.route_history(db, realm, league, hour,
+                                                    {'path': json.dumps(path), 'end': str(hour)})
+                assert history['rows'][-1]['hour'] == hour
+                for point in history['rows']:
+                    raw = raw_metrics(point['hour'])
+                    if raw is None:
+                        assert 'ratio' not in point
+                    else:
+                        assert math.isclose(raw[0], point['ratio']) and math.isclose(raw[1], point['volume'])
+                verified += 1
+                if len(examples) < 2 and not any(example['league'] == league for example in examples):
+                    examples.append(dict(hour=hour, league=league, path=path,
+                                         return_pct=round((ratio-1)*100, 4), capacity=round(bottleneck, 4)))
+    return dict(verified=verified, leagues=sorted(scopes), examples=examples,
+                wall_seconds=round(perf_counter()-wall, 3), cpu_seconds=round(process_time()-cpu, 3))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--market', type=Path, default=Path('market'))
+    parser.add_argument('--arbitrage', action='store_true')
     args = parser.parse_args()
     result = {}
     with TemporaryDirectory() as tmp:
@@ -138,6 +182,8 @@ def main():
             archive, fields = replay(args.market, realm)
             with closing(app.db()) as db:
                 result[realm] = audit_market(db, realm, archive)
+                if args.arbitrage:
+                    result[realm]['arbitrage'] = audit_routes(db, realm, archive)
             result[realm]['historical_fields'] = dict(fields)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

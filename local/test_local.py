@@ -146,6 +146,19 @@ class Tests(unittest.TestCase):
                                           {'from': 'currency-0', 'multiple': '0'}, hour+3600)
                 self.assertEqual([(g['currency'], g['total']) for g in third['groups']], [('currency-0',1)])
                 self.assertEqual(third['rows'][0]['path'][0], 'currency-0')
+                path_query = {'mode':'route_history','path':json.dumps(third['rows'][0]['path']),
+                              'end':str(hour)}
+                history = app.exchange.load(c, app.DB, 'poe1', 'Test', path_query, hour+3600)
+                self.assertEqual([point['state'] for point in history['rows'][-4:]],
+                                 ['trades','missing','zero_trades','trades'])
+                self.assertEqual(history['rows'][-1]['ratio'], third['rows'][0]['ratio'])
+                self.assertEqual(history['rows'][-1]['volume'], third['rows'][0]['volume'])
+                self.assertEqual(len(history['rows']), 24)
+                isolated = app.exchange.load(c, app.DB, 'poe1', 'Other', path_query, hour+3600)
+                self.assertEqual(isolated['rows'][-1]['state'], 'unreported')
+                with self.assertRaises(ValueError):
+                    app.exchange.load(c, app.DB, 'poe1', 'Test',
+                                      dict(path_query, end=str(hour+3600)), hour+3600)
                 strict = app.exchange.load(c, app.DB, 'poe1', 'Test',
                                            {'from': coin, 'multiple': '0', 'window': '4'}, hour+3600)
                 self.assertEqual(strict['total'], 0)
