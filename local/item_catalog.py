@@ -42,6 +42,9 @@ SOURCES = {
                         '67c3db66b47c39e4148eaa365eec8a0050b6eee2a84032fd579d70f5395025aa'),
     },
 }
+# This source uses the complete English unique name as its key, independent of the base ID.
+POE1_UNIQUE_SOURCE = (f'{TRANSLATED_URL}/poe1/uniques/zh-Hant.json',
+                      '1068796154ebcb4bcd949bd62b1518507cb52578c0c59e7e8ee47ef1e797924d')
 # Individually verified names for two untranslated slots in the PoE1 source.
 # References: https://poedb.tw/tw/Originators_Exalted_Orb and https://poedb.tw/tw/Primordial_Exalted_Orb
 POE1_CORRECTIONS = {
@@ -251,8 +254,13 @@ def install(realm, directory, english, traditional, observed, *, managed=False):
                         ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(output) > LIMIT:
         raise ValueError('合併名稱檔超出大小上限')
+    write_cache(import_path(realm, directory, managed), output)
+    return dict(saved=True, **status(realm, directory, observed))
+
+
+def write_cache(target, output):
+    directory = target.parent
     prepare_directory(directory)
-    target = import_path(realm, directory, managed)
     secure_file(target)
     with NamedTemporaryFile(dir=directory, delete=False) as file:
         temporary = Path(file.name)
@@ -262,7 +270,6 @@ def install(realm, directory, english, traditional, observed, *, managed=False):
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-    return dict(saved=True, **status(realm, directory, observed))
 
 
 def download_source(url):
@@ -270,6 +277,41 @@ def download_source(url):
                                     'Accept': 'application/json'})
     with open_https(request, 'raw.githubusercontent.com', timeout=12) as stream:
         return read_limited(stream, INPUT_LIMIT)
+
+
+def pinned_source(raw, pin):
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError('名稱來源的 SHA-256 與固定版本不符')
+    return raw.decode('utf-8')
+
+
+def unique_labels(raw, pin):
+    return {en: zh for en, zh in input_labels(pinned_source(raw, pin)).items()
+            if bilingual(dict(en=en, zh=zh))}
+
+
+@lru_cache(maxsize=2)
+def read_unique_labels(path, mtime, size):
+    with path.open('rb') as stream:
+        return unique_labels(read_limited(stream, INPUT_LIMIT), POE1_UNIQUE_SOURCE[1])
+
+
+def unique_names(realm, directory):
+    if realm != 'poe1':
+        return {}
+    try:
+        return read_private(directory / 'listing-uniques-poe1.json', read_unique_labels)
+    except (OSError, ValueError):
+        return {}
+
+
+def initialize_unique_names(directory, fetch=download_source):
+    if not unique_names('poe1', directory):
+        url, pin = POE1_UNIQUE_SOURCE
+        raw = fetch(url)
+        if not unique_labels(raw, pin):
+            raise ValueError('名稱來源缺少雙語傳奇裝備名稱')
+        write_cache(directory / 'listing-uniques-poe1.json', raw)
 
 
 def initialize(realm, directory, observed, fetch=download_source):
@@ -280,10 +322,7 @@ def initialize(realm, directory, observed, fetch=download_source):
         return current
     texts = {}
     for language, (url, expected_hash) in SOURCES[realm].items():
-        raw = fetch(url)
-        if hashlib.sha256(raw).hexdigest() != expected_hash:
-            raise ValueError('名稱來源的 SHA-256 與固定版本不符')
-        texts[language] = raw.decode('utf-8')
+        texts[language] = pinned_source(fetch(url), expected_hash)
     return install(realm, directory, texts['english'], texts['traditional'], observed, managed=True)
 
 

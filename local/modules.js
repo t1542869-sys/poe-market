@@ -249,9 +249,19 @@
     $('modulePrev').disabled=state.offset===0;
     $('moduleNext').disabled=state.offset+50>=data.total;
   }
+  function listingLabel(row) {
+    return ItemNames.knownLabel(state.realm,row.id) ||
+      (row.name_zh && row.name_zh + ' · ' + row.name) ||
+      (row.category === 'BaseType' && ItemNames.exactEnglish(state.realm,row.name)) ||
+      row.name + '（繁中名稱未知）';
+  }
+  function listingBase(row) {
+    return row.base_type ? ItemNames.exactEnglish(state.realm,row.base_type) ||
+      row.base_type + '（繁中基底名稱未知）' : '未知';
+  }
   async function estimateHistory(item) {
     const data=await get('estimates',{league_id:state.scope[1],category:state.scope[2],item_key:item.item_key});
-    showDetail(name(item.id)+'（估價）');
+    showDetail(listingLabel(item)+'（估價）');
     makeTable(details,['觀測時間','Chaos 估價','Divine 估價','掛單數','真實成交'],
       data.rows.map(row=>[time(row.observed_at),row.value?.values?.chaosValue,row.value?.values?.divineValue,
                          row.value?.listing_count,'未知']));
@@ -263,8 +273,8 @@
     state.scope=data.scope;
     if(data.scope)scope.value=JSON.stringify(data.scope);
     $('moduleEstimateFilter').hidden=!data.scopes?.length;
-    makeTable(rows,['道具','變體','Chaos 估價','Divine 估價','參考幣估價','掛單數','真實成交'],
-      data.rows.map(row=>[button(name(row.id),()=>estimateHistory(row)),JSON.stringify(row.variant),
+    makeTable(rows,['道具','裝備基底','變體','Chaos 估價','Divine 估價','參考幣估價','掛單數','真實成交'],
+      data.rows.map(row=>[button(listingLabel(row),()=>estimateHistory(row)),listingBase(row),JSON.stringify(row.variant),
                         row.values.chaosValue,row.values.divineValue,row.values.primaryValue,row.listing_count,'未知']));
   }
   function adoption(data) {
@@ -298,7 +308,8 @@
     };
     const listings = document.createElement('div');
     makeTable(listings, ['裝備', '部位', '變體', '掛牌估價 C', '資料狀態', '觀測時間'], result.rows.map(row => [
-      reference(row.item), row.slot, row.variant ? JSON.stringify(row.variant) : '未知',
+      row.name ? listingLabel({...row, id:row.item}) : reference(row.item),
+      row.slot, row.variant ? JSON.stringify(row.variant) : '未知',
       row.price == null ? '未知' : fmt(row.price), priceStates[row.state], time(row.observed_at),
     ]));
     if (result.total) details.append(listings);

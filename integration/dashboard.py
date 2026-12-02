@@ -80,11 +80,12 @@ def equipment_cost(path, guide, realm, league, now):
                     raw = json.loads(latest[0])
                     price = raw.get('values', {}).get('chaosValue')
                     if type(price) in (int, float) and math.isfinite(price) and price >= 0:
-                        prices[key].append((price, stamp))
+                        prices[key].append((price, stamp, raw['name']))
+    translations = item_catalog.unique_names(realm, path.parent)
     rows = []
     for (key, _), claim in required.items():
         matches = prices.get(key, [])
-        price, stamp = matches[0] if len(matches) == 1 else (None, None)
+        price, stamp, name = matches[0] if len(matches) == 1 else (None, None, None)
         if price is not None:
             state = 'priced'
         elif not has_local_listings:
@@ -98,6 +99,7 @@ def equipment_cost(path, guide, realm, league, now):
         else:
             state = 'no_exact_listing'
         rows.append(dict(item=claim['id'], slot=claim.get('slot'), variant=claim.get('variant'),
+                         name=name, name_zh=translations.get(name),
                          price=price, observed_at=stamp, state=state))
     known = [row['price'] for row in rows if row['price'] is not None]
     return dict(rows=rows, coverage=len(known), total=len(rows), subtotal=sum(known) if known else None,
@@ -231,6 +233,10 @@ def load(db, name, realm, league, query, repo=None, now=None):
             if scope is None:
                 return dict(status='not_configured',rows=[],scopes=[])
             response=view(store,*scope,item_key=query.get('item_key'))
+            if 'item_key' not in query and scope[2].startswith('Unique'):
+                translations = item_catalog.unique_names(realm, root)
+                for row in response['rows']:
+                    row['name_zh'] = translations.get(row['name'])
             return dict(response,scopes=scopes)
     if name=='adoption':
         path=root/'adoption.sqlite3'

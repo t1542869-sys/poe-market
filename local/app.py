@@ -422,6 +422,12 @@ def load_startup_catalogue(realm):
             NAME_WARNINGS[realm] = '固定版本字典未涵蓋所有觀測道具，既有字典已保留。'
     except (OSError, ValueError, sqlite3.Error):
         NAME_WARNINGS[realm] = '雙語名稱初始化或來源驗證失敗，已保留本機資料，下次啟動會重試。'
+    if realm == 'poe1':
+        try:
+            item_catalog.initialize_unique_names(storage_paths.private_root())
+        except (OSError, ValueError):
+            # Listing names remain usable in English if this optional source fails.
+            pass
 
 
 def wait_for_catalogue(realm):

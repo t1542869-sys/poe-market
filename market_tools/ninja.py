@@ -44,6 +44,7 @@ def estimate(realm, league, kind, data, now):
         result.append(dict(
             realm=realm, league_id=league, category=kind, source_type='listing_estimate',
             seen_at=now, id=line.get('itemId',line['id']), name=line['name'],
+            base_type=line.get('baseType'),
             variant={key:line.get(key) for key in ('variant','corrupted','links','gemLevel','gemQuality')},
             values=values, primary_currency=data.get('core',{}).get('primary'),
             listing_count=line.get('listingCount'), observations=line.get('count'), units_traded=None,

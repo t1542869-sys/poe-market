@@ -19,3 +19,5 @@ PoE Analytics 本機使用
 https://github.com/gw1108/PathOfExile_Translated/tree/ab5c6a714462f1a6428dad7270f7c8822acf3994
 https://github.com/repoe-fork/repoe
 https://github.com/ackness/poe2-zh-cn-stats/tree/6587db723a8c6334953c2b8fd141900a8550427d
+
+裝備掛牌的站方識別碼保留供查價及分辨變體。PoE1 傳奇名稱使用 PathOfExile_Translated 同一固定版本的繁中 uniques 表，裝備基底使用各代的 base_items 字典。傳奇譯名缺漏時保留站方英文原名並標示未知，基底譯名另列。

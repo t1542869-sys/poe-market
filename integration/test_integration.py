@@ -164,6 +164,7 @@ class IntegrationTest(unittest.TestCase):
             estimate = dashboard.load(db,'radar','poe1','L',{'guide':'build-cost'},now=now)
             self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(2,3,16))
             self.assertEqual(estimate['source_type'],'listing_estimate')
+            self.assertEqual(estimate['rows'][0]['name'], 'Only A')
             self.assertEqual([row['state'] for row in estimate['rows']],
                              ['priced','priced','rare_profile_unavailable'])
             query = {'item':'id','source':'listing_estimate','variant':json.dumps(variant)}
@@ -176,6 +177,29 @@ class IntegrationTest(unittest.TestCase):
             self.assertIsNone(estimate['rows'][2]['price'])
             with self.assertRaises(ValueError):
                 dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)
+
+    def test_listing_labels_preserve_source_ids_variants_and_realm(self):
+        self.private.mkdir()
+        lines = [dict(id=101, name='Same Name', variant='A', baseType='Leather Belt', chaosValue=8),
+                 dict(id=102, name='Same Name', variant='B', baseType='Leather Belt', chaosValue=15),
+                 dict(id=103, name='Unverified Same Name', baseType='Leather Belt')]
+        with open_series(self.private/'economy.sqlite3') as store:
+            observe(store, 'poe1', 'L', 'UniqueAccessory', NOW, lambda *_: ({'lines': lines}, 'one'))
+            observe(store, 'poe2', 'L', 'UniqueAccessories', NOW,
+                    lambda *_: ({'lines': [dict(lines[0], itemId='Same Name Leather Belt')]}, 'two'))
+        with app.db() as db, patch.object(dashboard.item_catalog, 'unique_names',
+                side_effect=lambda realm, _: {'Same Name': '測試名稱'} if realm == 'poe1' else {}):
+            first = dashboard.load(db, 'estimates', 'poe1', 'L', {}, now=NOW)['rows']
+            second = dashboard.load(db, 'estimates', 'poe2', 'L', {}, now=NOW)['rows']
+            self.assertEqual([(row['id'], row['name_zh']) for row in first],
+                             [(101, '測試名稱'), (102, '測試名稱'), (103, None)])
+            self.assertEqual((second[0]['id'], second[0]['name_zh']), ('Same Name Leather Belt', None))
+            self.assertEqual(first[0]['base_type'], 'Leather Belt')
+            self.assertNotEqual(first[0]['item_key'], first[1]['item_key'])
+            history = dashboard.load(db, 'estimates', 'poe1', 'L',
+                                     dict(league_id='L', category='UniqueAccessory', item_key=first[1]['item_key']),
+                                     now=NOW)['rows']
+            self.assertEqual(history[0]['value']['values']['chaosValue'], 15)
 
     def test_overview_uses_local_four_hour_metric_keys(self):
         boundary = NOW

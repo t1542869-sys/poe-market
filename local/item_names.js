@@ -23,7 +23,8 @@ const ItemNames = (() => {
     };
     for (const id of Object.keys(items).sort()) {
       const item = items[id];
-      const row = {id, label: item.zh + ' · ' + item.en, forms: [normalize(item.zh), normalize(item.en)]};
+      const row = {id, en:item.en, zh:item.zh, label: item.zh + ' · ' + item.en,
+        forms: [normalize(item.zh), normalize(item.en)]};
       rows.set(id, row);
       const pair = JSON.stringify(row.forms);
       if (!same.has(pair)) same.set(pair, []);
@@ -79,7 +80,17 @@ const ItemNames = (() => {
     return hits?.size === 1 ? hits.values().next().value : candidate;
   }
 
-  return {label, search, load, coinId, resolve, ids: realm => [...(tables.get(realm)?.rows.keys() || [])]};
+  function exactEnglish(realm, text) {
+    const matches = new Set();
+    for (const id of tables.get(realm)?.names.get(normalize(text)) || []) {
+      const row = get(realm, id);
+      if (row.en === text) matches.add(row.zh);
+    }
+    return matches.size === 1 ? matches.values().next().value + ' · ' + text : null;
+  }
+
+  return {label, knownLabel:(realm,id) => get(realm,id)?.label, exactEnglish,
+    search, load, coinId, resolve, ids: realm => [...(tables.get(realm)?.rows.keys() || [])]};
 })();
 
 (() => {

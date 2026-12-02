@@ -15,6 +15,21 @@ UNICODE = 'Metadata/items/Fixture/Mjölner'
 
 
 class ItemCatalogTests(unittest.TestCase):
+    def test_listing_unique_names_use_pinned_poE1_source_and_exact_names(self):
+        raw = json.dumps({'Same Name': '雙語名稱', 'Untranslated': 'Untranslated'}).encode()
+        source = ('pinned_url', hashlib.sha256(raw).hexdigest())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(item_catalog, 'POE1_UNIQUE_SOURCE', source):
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                item_catalog.initialize_unique_names(root, lambda _: b'modified')
+            self.assertEqual(item_catalog.unique_names('poe1', root), {})
+            fetch = Mock(return_value=raw)
+            item_catalog.initialize_unique_names(root, fetch)
+            item_catalog.initialize_unique_names(root, fetch)
+            fetch.assert_called_once_with('pinned_url')
+            self.assertEqual(item_catalog.unique_names('poe1', root), {'Same Name': '雙語名稱'})
+            self.assertEqual(item_catalog.unique_names('poe2', root), {})
+
     def test_initialize_verifies_pins_and_keeps_existing_names(self):
         raw = {
             'english': json.dumps({SAME:'First', OTHER:'Second'}).encode(),
