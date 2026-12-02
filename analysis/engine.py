@@ -15,6 +15,7 @@ from local.safe_http import decompress_limited, read_limited
 VERSION = 1
 MODEL = 'market-evidence-v2'
 REALMS = ('poe1', 'poe2')
+RESEARCH_REALMS = ('poe1',)
 C = 'Metadata/Items/Currency/CurrencyRerollRare'
 D = 'Metadata/Items/Currency/CurrencyModValues'
 HOUR = 3600
@@ -233,14 +234,14 @@ def forecast_range(models, realm, pair, patch, as_of, features, adaptive):
     return decisions
 
 
-def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=False):
+def generate(root, out, as_of, commit, rows=(), limit=6, models=None, private=False, *, realms=REALMS):
     rows = [row for row in rows if permitted(row,as_of,private)]
     models = models or {}
     market = json.loads((root/'manifest.json').read_text())
     if market['version'] != 1:
         raise ValueError('unsupported market manifest')
     index_paths = {}
-    for realm in REALMS:
+    for realm in realms:
         state = market['realms'][realm]
         latest = state.get('latest_hour')
         index_path = f'latest/{realm}/index.json'
@@ -340,7 +341,7 @@ def main():
     p.add_argument('--evidence',action='append',type=Path,default=[])
     a = p.parse_args()
     evidence = [row for file in a.evidence for row in json.loads(file.read_text())['rows']]
-    generate(a.market,a.out,a.as_of,a.source_commit,evidence)
+    generate(a.market,a.out,a.as_of,a.source_commit,evidence,realms=RESEARCH_REALMS)
 
 
 if __name__ == '__main__':

@@ -7,7 +7,8 @@ import unittest
 from analysis.engine import C,D,HOUR,PRIOR
 from analysis.feedback import DAY,empty,evaluate_daily,key,read_state
 from analysis.knowledge import explain, permitted
-from analysis.pipeline import cycle, load_approved
+from analysis.pipeline import cycle, load_approved, scheduled_cycle
+from public_contract import check
 
 NOW=1796101200
 
@@ -29,6 +30,25 @@ def fixture(market, boundary, hours=30):
 
 
 class FeedbackTest(unittest.TestCase):
+    def test_scheduled_research_uses_poe1_and_leaves_poe2_archive(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            market, out = root/'market', root/'analysis'
+            boundary = NOW//HOUR*HOUR
+            fixture(market, boundary)
+            (market/'poe2'/f'{boundary-HOUR}.json.gz').unlink()
+            legacy = out/'latest/poe2/index.json'
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text('prior PoE2 archive')
+            self.assertTrue(scheduled_cycle(market, out, boundary+120, 'fixture'))
+            self.assertTrue((out/'latest/poe1/index.json').is_file())
+            self.assertEqual(legacy.read_text(), 'prior PoE2 archive')
+            self.assertFalse((out/'events/poe2').exists())
+            for file, field in [('manifest.json', 'indexes'), ('signals.json', 'signals')]:
+                payload = json.loads((out/file).read_text())
+                self.assertEqual(set(payload[field]), {'poe1'})
+                check('analysis/'+file, payload)
+
     def test_promote_then_rollback_after_new_outcomes(self):
         state=empty()
         scope=key(dict(realm='poe1',league='L',quote_id=C,patch='patch'))
