@@ -34,3 +34,17 @@
 以 `python3 -m market_tools.verify_archive --market <封存目錄> --arbitrage` 獨立重算最後 3 個小時的 45 條路徑和逐時歷史。PoE1 通過 27 條，涵蓋 Covens、Hardcore Covens 與 Standard。PoE2 通過 18 條，涵蓋 Forbidden Rites、Runes of Aldur。封存重播含 44 小時雙代資料及量價檢查，Linux 5.30 秒、CPU 約 4.85 秒、峰值 RSS 74,564 KiB，含測試程式及兩代資料。路徑階段各用 0.47 及 0.40 秒。收益是歷史理論值。
 
 封存各代分別有 39,315／37,486 筆交易對含最高最低比率及庫存欄位。這些聚合只適合描述該小時歷史條件，無法還原當前訂單簿、連續可成交價或同一瞬間三段的深度。參考工具的路徑分段與整數試算值得保留。供給深度仍以本工具的歷史瓶頸與遊戲內手填報價分開呈現。[Divine Tendies](https://www.divinetendies.com/dashboard) · [PoE2 Market Arbitrage Desk](https://github.com/Ifan24/poe2-market-arbitrage-desk) · [lilmarket](https://poe2.lilmarket.io/arbitrage/) · [GGG 欄位](https://www.pathofexile.com/developer/docs/reference#currencyexchange)
+
+## P3 流派資料來源
+
+| 工具或來源 | 已核對的能力及資料界線 |
+| --- | --- |
+| poe.ninja | 網站可查看玩家樣本的昇華、技能、裝備等分布。API 文件只允許對外的 economy 路由。builds、profiles、角色與 PoB 路由列為內部，網站更新頻率不等同第三方可用配額。沿用已配置的 economy 估價，沒有接入樣本端點。[API](https://poe.ninja/docs/api) |
+| poe2scout | OpenAPI 有按遊戲與聯盟區隔的幣值、交易對、物品、傳奇及價格歷史。未找到玩家、技能或角色使用率端點，也未核實符合本案的資料留存、再分發授權或正式請求配額。現有 GGG 歷史足以重播本輪行情，未增來源。[OpenAPI](https://api.poe2scout.com/swagger/index.html) · [專案](https://github.com/poe2scout/poe2scout) |
+| PoB Price Checker | 可把玩家交付的 PoB／建置連結轉成裝備查價條件，並使用交易搜尋。它描述單一建置與查價，不提供兩代採用率或樣本分母。GGG 開發者清單沒有對應本案的自動 Trade 查價 API。[專案](https://github.com/ring9zzzz/pob-price-checker) · [GGG API](https://www.pathofexile.com/developer/docs/reference) |
+| Xiletrade | 從使用者選定的道具辨識屬性、變體並查價。這類逐件資料沒有玩家母體、重複樣本控制或長期採用率。[專案](https://github.com/maxensas/xiletrade) |
+| Path of Building | 由建置匯出取得技能、昇華、裝備、串聯與部分物品屬性。個別玩家授權匯出可作證據，仍需群組與觀測日期才能比較採用率。[PoE1](https://github.com/PathOfBuildingCommunity/PathOfBuilding) · [PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) |
+| poe2-build-mcp | 在本機使用 PoB 計算，市場與昇華熱度引用 poe.ninja。PoB 引擎沒有創造新的玩家資料授權。相依的 builds 端點仍受上游限制。[專案](https://github.com/MaxWilk/poe2-build-mcp) |
+| PoE2 Forge | 建置與交易查價工具的資源刷新引用 poe2db.tw。另有同名近似的 Build Forge 可轉換 PoB 至官方 `.build`。兩者未提供兩代可授權的玩家採用率歷史。[PoE2 Forge](https://github.com/cboyd421-max/poe2-forge) · [Build Forge](https://github.com/chesler410/poe2-build-forge) |
+
+沿用合法樣本匯入、授權收件匣、Build Radar 與攻略證據。既有採用率保存遊戲、聯盟、版本、樣本群、觀測時間、分母及來源；有歷史同群樣本才能算百分點變化。沒有足以覆蓋玩家母體、具可再使用授權並明定頻率的來源，暫無全體採用率排程。個別建置提供物品等級、基底或詞綴時可做查價身分參考，缺欄保留未知。
