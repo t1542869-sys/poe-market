@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -70,6 +71,23 @@ class ItemCatalogTests(unittest.TestCase):
             self.assertEqual((root/'item-localizations-poe1.json').read_bytes(),saved)
             checked = item_catalog.status('poe1',root,{SAME,OTHER})
             self.assertEqual((checked['bilingual'],checked['unresolved']),(1,[OTHER]))
+
+    def test_coverage_uses_exact_observed_ids_for_each_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            market = Path(tmp) / 'market'
+            catalogue = Path(tmp) / 'names'
+            for realm, extra in [('poe1', OTHER), ('poe2', UNICODE)]:
+                path = market / realm
+                path.mkdir(parents=True)
+                with gzip.open(path / '1800000000.json.gz', 'wt') as stream:
+                    json.dump({'markets': [{'market_pair': [SAME, extra]}]}, stream)
+            english = json.dumps({SAME:'One item', OTHER:'Other item', UNICODE:'Third item'})
+            item_catalog.install('poe1', catalogue, english, json.dumps({SAME:'第一件',OTHER:'第二件'}), {SAME,OTHER})
+            item_catalog.install('poe2', catalogue, english, json.dumps({SAME:'另一代'}), {SAME})
+            result = item_catalog.coverage(market, catalogue)
+            self.assertEqual(result['poe1'], {'observed':2, 'bilingual':2, 'unresolved':{}})
+            self.assertEqual((result['poe2']['observed'], result['poe2']['bilingual']), (2,1))
+            self.assertEqual(set(result['poe2']['unresolved']), {UNICODE})
 
     def test_reviewed_corrections_require_exact_id_and_english_name(self):
         ident,(label, zh) = next(iter(item_catalog.POE1_CORRECTIONS.items()))

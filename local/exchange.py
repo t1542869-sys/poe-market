@@ -182,10 +182,12 @@ def load(db, database, realm, league, query, now):
                     and (stability is None or row['stability'] is not None and row['stability'] <= stability))
 
         groups = [[row for row in current.triangles(root) if eligible(row)] for root in roots]
-        total = sum(map(len, groups))
+        counts = [dict(currency=root, total=len(group), best=group[0]['ratio'] if group else None)
+                  for root, group in zip(roots, groups)]
+        total = sum(group['total'] for group in counts)
         if query.get('mode') == 'summary':
-            best = max((group[0]['ratio'] for group in groups if group), default=None)
-            return dict(status='ok', hour=hour, total=total, best=best)
+            best = max((group['best'] for group in counts if group['best'] is not None), default=None)
+            return dict(status='ok', hour=hour, total=total, best=best, groups=counts)
 
         def rank(row):
             volatility = float('inf') if row['stability'] is None else row['stability']
@@ -193,12 +195,7 @@ def load(db, database, realm, league, query, now):
                        'liquidity': -row['volume'] / amount, 'stability': volatility}
             return (metrics[order], -row['ratio'], -row['volume'], volatility, row['path'])
 
-        if start or order != 'volume':
-            rows = sorted((row for group in groups for row in group), key=rank)
-        else:
-            for group in groups:
-                group.sort(key=rank)
-            rows = [group[index] for index in range(min(limit, max(map(len, groups))))
-                    for group in groups if index < len(group)]
+        # A volume and a bankroll are in the group's native currency. Rank only within that currency.
+        rows = [row for group in groups for row in sorted(group, key=rank)[:limit]]
         return dict(status='ok', hour=hour, items=sorted(current.edges), amount=amount,
-                    total=total, rows=rows[:limit])
+                    total=total, groups=counts, rows=rows)

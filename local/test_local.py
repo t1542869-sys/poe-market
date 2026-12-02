@@ -99,10 +99,10 @@ class Tests(unittest.TestCase):
             def market(a, b, u, v):
                 return {'league': 'Test', 'market_pair': [a, b], 'volume_traded': {a: u, b: v}}
 
-            initial = [market(divine, coin, 15, 5)]
+            initial = [market(divine, coin, 1500, 500)]
             for index in range(25):
                 name = 'currency-' + str(index)
-                initial.extend([market(coin, name, 20, 40), market(name, divine, 10, 20)])
+                initial.extend([market(coin, name, 20, 40), market(name, divine, 10+index, 2*(10+index))])
 
             with patch.object(app.time, 'time', return_value=hour+3600):
                 app.ingest('poe1', hour-3*3600, {'markets': initial})
@@ -118,6 +118,19 @@ class Tests(unittest.TestCase):
                 extended = app.exchange.load(c, app.DB, 'poe1', 'Test',
                                              {'from': coin, 'multiple': '0', 'limit': '50'}, hour+3600)
                 self.assertEqual(len(extended['rows']), 25)
+                grouped = app.exchange.load(c, app.DB, 'poe1', 'Test',
+                                            {'multiple': '0', 'sort': 'volume'}, hour+3600)
+                self.assertEqual([(g['currency'], g['total']) for g in grouped['groups']],
+                                 [(coin,25), (divine,25)])
+                self.assertEqual([r['path'][0] for r in grouped['rows']], [coin]*20 + [divine]*20)
+                for start in (coin, divine):
+                    volumes = [r['volume'] for r in grouped['rows'] if r['path'][0] == start]
+                    self.assertGreater(volumes[0], volumes[-1])
+                    self.assertEqual(volumes, sorted(volumes, reverse=True))
+                third = app.exchange.load(c, app.DB, 'poe1', 'Test',
+                                          {'from': 'currency-0', 'multiple': '0'}, hour+3600)
+                self.assertEqual([(g['currency'], g['total']) for g in third['groups']], [('currency-0',1)])
+                self.assertEqual(third['rows'][0]['path'][0], 'currency-0')
                 strict = app.exchange.load(c, app.DB, 'poe1', 'Test',
                                            {'from': coin, 'multiple': '0', 'window': '4'}, hour+3600)
                 self.assertEqual(strict['total'], 0)

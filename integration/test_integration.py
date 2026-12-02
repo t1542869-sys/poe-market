@@ -148,6 +148,11 @@ class IntegrationTest(unittest.TestCase):
         with patch('time.time', return_value=now-3600):
             dashboard.import_local('radar','poe1','L',guide)
 
+        with app.db() as db:
+            absent = dashboard.load(db,'radar','poe1','L',{'guide':'build-cost'},now=now)
+            self.assertIsNone(absent['subtotal'])
+            self.assertEqual({row['state'] for row in absent['rows']}, {'no_local_listings'})
+
         def payload(price):
             return lambda *_: ({'lines':[{'id':'id', 'name':'Only A', 'chaosValue':price, 'variant':'A'}]}, 'tag')
 
@@ -159,6 +164,8 @@ class IntegrationTest(unittest.TestCase):
             estimate = dashboard.load(db,'radar','poe1','L',{'guide':'build-cost'},now=now)
             self.assertEqual((estimate['coverage'],estimate['total'],estimate['subtotal']),(2,3,16))
             self.assertEqual(estimate['source_type'],'listing_estimate')
+            self.assertEqual([row['state'] for row in estimate['rows']],
+                             ['priced','priced','unspecified_variant'])
             self.assertIsNone(estimate['rows'][2]['price'])
             with self.assertRaises(ValueError):
                 dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)

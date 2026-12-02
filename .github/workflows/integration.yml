@@ -17,6 +17,7 @@ jobs:
       - run: python3 -m unittest test_local
         working-directory: local
       - run: for file in local/*.js; do node --check "$file" || exit; done
+      - run: node --test local/test_exchanges.js
   windows-synthetic:
     runs-on: windows-latest
     timeout-minutes: 8

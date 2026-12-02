@@ -279,10 +279,17 @@
     }
     cost.textContent = '掛牌估價覆蓋 ' + result.coverage + '／' + result.total + ' 項 ｜ 已知小計 ' +
       (result.subtotal == null ? '未知' : fmt(result.subtotal) + ' C') +
-      ' ｜ 須相同聯盟、道具與變體。材料、製作與成交成本不包含在小計。';
-    makeTable(details, ['裝備', '部位', '變體', '掛牌估價 C', '觀測時間'], result.rows.map(row => [
-      reference(row.item), row.slot, row.variant ? JSON.stringify(row.variant) : '未知', fmt(row.price), time(row.observed_at),
+      ' ｜ 整套造價未知。此小計僅含同聯盟、同道具及同變體的掛牌估價，材料、製作與實際成交成本仍待資料。';
+    const priceStates = {
+      priced: '掛牌估價', no_local_listings: '尚無本機掛牌資料', ambiguous: '多筆估價無法唯一核對',
+      unspecified_variant: '攻略缺少變體', no_exact_listing: '無同聯盟與變體的掛牌估價',
+    };
+    const listings = document.createElement('div');
+    makeTable(listings, ['裝備', '部位', '變體', '掛牌估價 C', '資料狀態', '觀測時間'], result.rows.map(row => [
+      reference(row.item), row.slot, row.variant ? JSON.stringify(row.variant) : '未知',
+      row.price == null ? '未知' : fmt(row.price), priceStates[row.state], time(row.observed_at),
     ]));
+    details.append(listings);
   }
 
   function radar(data) {

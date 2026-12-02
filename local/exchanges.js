@@ -2,7 +2,8 @@
 (() => {
   const hour = 3600;
   const routes = ['overview', 'rates', 'arbitrage'];
-  let route, realm, league, contextKey, rates, result, path, revision = 0;
+  let route, realm, league, contextKey, rates, path, revision = 0;
+  let filtersPending = false, arbItems = [];
   const label = id => ItemNames.label(realm, id);
   const value = id => $(id).value;
   const utc = seconds => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
@@ -71,16 +72,32 @@
     return detail;
   }
 
-  function arbitrationRows() {
-    table('arbResults', ['交換順序與路徑詳情', '理論收益（起始幣）', '收益率', '瓶頸成交量', '成交量／本金', '最大匯率波動', '即時報價'],
-      (result?.rows || []).map(row => {
+  function arbitrationRows(data) {
+    const container = $('arbResults');
+    container.replaceChildren();
+    for (const group of data.groups) {
+      const currency = label(group.currency);
+      const rows = data.rows.filter(row => row.path[0] === group.currency);
+      container.append(textElement('h3', currency));
+      container.append(textElement('p', '本金 ' + fmt(data.amount, 0) + ' ' + currency +
+        ' ｜ 符合 ' + group.total + ' 筆 ｜ 顯示 ' + rows.length + ' 筆'));
+      if (!rows.length) continue;
+      const scroll = document.createElement('div');
+      scroll.className = 'scroll';
+      const grid = document.createElement('table');
+      table(grid, ['交換順序與路徑詳情', '理論收益（起始幣）', '收益率', '瓶頸成交量',
+        '成交量／本金', '最大匯率波動', '即時報價'], rows.map(row => {
         const recalculate = textElement('button', '輸入報價');
         recalculate.onclick = () => manual(row.path);
-        return [routeDetail(row, result), quantity(result.amount * (row.ratio - 1)),
-          percentage((row.ratio - 1) * 100), quantity(row.volume) + ' ' + label(row.path[0]),
-          fmt(row.volume / result.amount, 2) + ' 倍', row.stability == null ? '樣本不足' : percentage(row.stability),
+        return [routeDetail(row, data), quantity(data.amount * (row.ratio - 1)),
+          percentage((row.ratio - 1) * 100), quantity(row.volume) + ' ' + currency,
+          fmt(row.volume / data.amount, 2) + ' 倍', row.stability == null ? '樣本不足' : percentage(row.stability),
           recalculate];
       }));
+      scroll.append(grid);
+      container.append(scroll);
+    }
+    container.hidden = false;
   }
 
   function manual(selected) {
@@ -131,6 +148,26 @@
   };
 
   const preset = id => value(id) === 'custom' ? value(id + 'Custom') : value(id);
+  const customPresets = ['arbReturn', 'arbMultiple'];
+
+  function validFilters() {
+    return /^[0-9]{1,12}$/.test(value('arbAmount')) &&
+      ['arbAmount', 'arbVolume', 'arbStability'].every(id => $(id).checkValidity()) &&
+      customPresets.every(id => value(id) !== 'custom' ||
+        (value(id + 'Custom') && $(id + 'Custom').checkValidity()));
+  }
+
+  function markFiltersPending(event) {
+    revision++;
+    filtersPending = true;
+    $('arbResults').hidden = true;
+    $('arbStatus').textContent = '';
+    $('arbPending').textContent = validFilters() ? '篩選條件已變更，請套用篩選。' :
+      '篩選條件無效，請修正後再套用。';
+    $('arbPending').hidden = false;
+    clearManualResult();
+    if (event?.target.id === 'arbStart') $('arbManual').hidden = true;
+  }
 
   async function refresh(event) {
     if (!routes.includes(route) || document.hidden || !realm) return;
@@ -141,18 +178,16 @@
     if (route === 'rates') {
       Object.assign(params, {mode: 'rates', from: value('rateFrom'), to: event?.target.id === 'rateFrom' ? '' : value('rateTo')});
     } else if (route === 'arbitrage') {
-      if (!['arbAmount', 'arbVolume', 'arbStability'].every(id => $(id).checkValidity()) ||
-          ['arbReturn', 'arbMultiple'].some(id => value(id) === 'custom' &&
-            (!value(id + 'Custom') || !$(id + 'Custom').checkValidity())) || !value('arbAmount')) {
-        $('arbStatus').textContent = '請填入有效的本金與篩選條件。';
+      if (!validFilters()) {
+        markFiltersPending();
         return;
       }
+      filtersPending = false;
       Object.assign(params, {from: value('arbStart'), return: preset('arbReturn'), volume: value('arbVolume'),
         amount: value('arbAmount'), multiple: preset('arbMultiple'), window: value('arbWindow'),
         stability: value('arbStability'), sort: value('arbSort'), limit: value('arbLimit')});
-      result = null;
       $('arbPending').hidden = true;
-      $('arbResults').hidden = false;
+      $('arbResults').hidden = true;
       $('arbResults').replaceChildren();
       $('arbManual').hidden = true;
     }
@@ -173,24 +208,17 @@
           rates = null;
           for (const id of ['rateFrom', 'rateTo', 'rateChart', 'rateHistory']) $(id).replaceChildren();
         }
-        if (route === 'arbitrage') {
-          result = null;
-          arbitrationRows();
-          $('arbManual').hidden = true;
-        }
         return;
       }
       status.textContent = utc(data.hour) + ' ｜ ' + data.total + ' 條歷史理論路徑';
       if (route === 'overview') {
-        status.textContent += ' ｜ 本金 1、瓶頸至少 20 倍';
-        if (data.best != null) status.textContent += ' ｜ 最高理論收益率 ' + percentage((data.best - 1) * 100);
+        status.textContent = utc(data.hour) + ' ｜ 各組本金 1、瓶頸至少 20 倍 ｜ ' +
+          data.groups.map(group => label(group.currency) + ' ' + group.total + ' 筆' +
+            (group.best == null ? '' : '，最高 ' + percentage((group.best - 1) * 100))).join(' ／ ');
       } else {
-        result = data;
-        status.textContent += ' ｜ 顯示前 ' + data.rows.length + ' 筆';
-        namedOptions('arbStart', data.items, value('arbStart'), '混沌石與神聖石');
-        arbitrationRows();
-        if (Number(value('arbAmount')) !== data.amount) markAmountPending();
-        $('arbManual').hidden = true;
+        arbItems = data.items;
+        namedOptions('arbStart', arbItems, value('arbStart'), '混沌石與神聖石');
+        arbitrationRows(data);
       }
     } catch (error) {
       if (request === revision) status.textContent = error.message;
@@ -204,22 +232,20 @@
     if (rates) namedOptions('rateTo', rates.targets, value('rateTo'));
   };
   $('arbStartSearch').oninput = () => {
-    if (result) namedOptions('arbStart', result.items, value('arbStart'), '混沌石與神聖石');
+    namedOptions('arbStart', arbItems, value('arbStart'), '混沌石與神聖石');
   };
   $('rateFrom').onchange = $('rateTo').onchange = refresh;
-  $('arbStart').onchange = $('arbSort').onchange = $('arbLimit').onchange = $('arbFilter').onclick = refresh;
-  for (const id of ['arbReturn', 'arbMultiple']) {
-    $(id).onchange = () => { $(id + 'CustomLabel').hidden = value(id) !== 'custom'; };
+  $('arbFilter').onclick = refresh;
+  for (const id of ['arbStart', 'arbSort', 'arbLimit', 'arbWindow']) $(id).onchange = markFiltersPending;
+  for (const id of ['arbAmount', 'arbVolume', 'arbStability', 'arbReturnCustom', 'arbMultipleCustom']) {
+    $(id).oninput = markFiltersPending;
   }
-  function markAmountPending() {
-    const pending = result && Number(value('arbAmount')) !== result.amount;
-    $('arbPending').hidden = !pending;
-    $('arbResults').hidden = !!pending;
+  for (const id of customPresets) {
+    $(id).onchange = event => {
+      $(id + 'CustomLabel').hidden = value(id) !== 'custom';
+      markFiltersPending(event);
+    };
   }
-  $('arbAmount').oninput = () => {
-    clearManualResult();
-    markAmountPending();
-  };
   $('arbLegs').oninput = $('arbGold').oninput = clearManualResult;
   window.showExchangePage = next => {
     route = next;
@@ -238,11 +264,14 @@
     if (realm !== game || league !== season) {
       for (const id of ['rateFrom', 'rateTo', 'rateChart', 'rateHistory', 'arbResults']) $(id).replaceChildren();
       for (const id of ['rateFromSearch', 'rateToSearch', 'arbStartSearch', 'arbStart']) $(id).value = '';
+      options($('arbStart'), [''], '', () => '混沌石與神聖石');
       $('arbManual').hidden = true;
-      rates = result = null;
+      $('arbResults').hidden = true;
+      rates = null;
+      arbItems = [];
     }
     realm = game;
     league = season;
-    refresh();
+    if (route !== 'arbitrage' || !filtersPending) refresh();
   };
 })();
