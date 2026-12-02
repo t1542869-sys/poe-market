@@ -192,6 +192,10 @@
     const basis = bridge ? '（'+bridge+' 交易對）' : '（'+row.quote+' 交易對）';
     details.append(node('p', '單位為每件道具的 '+row.quote+'；成交量以道具件數計算'+basis+'。缺檔或未回報留白，確認零成交以基線短柱表示。'));
     if(bridge) details.append(node('p','價格以同小時 '+bridge+' 作橋接折算，成交總額以直接成交為準。'));
+    if (row.state === 'trades' && Math.min(row.units, row.quote_units) <= 5) {
+      details.append(node('p', '此時段較小一側成交 ' + fmt(Math.min(row.units, row.quote_units)) +
+        ' 件，少量成交可能使均價出現較大波動。'));
+    }
     if (result.status !== 'ok') details.append(node('p',statusText[result.status]||result.status));
     marketChart('modulePrice','成交均價 '+row.quote+'／件',result.rows,'price',false);
     marketChart('moduleVolume','成交量（道具件數）'+basis,result.rows,'units',true);

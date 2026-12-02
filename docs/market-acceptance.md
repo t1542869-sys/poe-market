@@ -20,3 +20,9 @@
 **自動初始化仍待授權。** GGG 的正式資料匯出只有樹資料，Currency Exchange 提供交易對和數量。現行第三方政策限制未列出的內部端點及直接互動遊戲檔案。若僅取得本機使用授權，可以由受授權的安裝者預置現有格式的字典，使用者開啟程式即可使用。[資料匯出](https://www.pathofexile.com/developer/docs/data) · [第三方政策](https://www.pathofexile.com/developer/docs) · [使用條款](https://www.pathofexile.com/legal/terms-of-use-and-privacy-policy)
 
 **申請步驟。** 在官方支援頁提出資料使用詢問，附專案網址、非商業用途、兩代範圍、完整 Metadata ID、`en` 與 `zh-Hant`、所需版本歷史、僅於版本變動時請求及校驗的設計。分項請 GGG 書面確認自動下載、留存期限、更新、應用內顯示、公開再分發與署名要求，並指定允許使用的資料端點或版本封存。官方開發頁目前暫停受理新 API 應用，取得書面回覆是上線前提。獲准後以固定版本和 SHA-256 驗證完整性，先對兩代觀測全集驗收，通過才原子替換本機字典。[官方支援](https://www.pathofexile.com/support) · [應用登記狀態](https://www.pathofexile.com/developer/docs#registering-your-application)
+
+## P1 真實市場量價驗證
+
+以 `python3 -m market_tools.verify_archive --market <封存目錄>` 對同一版本的兩代公開歷史重播，從原始雙側成交量獨立重算價格及變化。PoE1 覆蓋 5 個聯盟、PoE2 覆蓋 7 個聯盟。最新完整時段共核對 1,393 筆 PoE1 及 882 筆 PoE2 的直接 C／D 行情。全窗口分別觀察到 1,372 與 3,820 次「相鄰小時絕對價變至少 50%、較小一側成交量最多 5 件」的案例。最新小時相對量至少 5 倍的直接行情分別有 117 與 46 筆。門檻只用於診斷樣本。介面在低量直接成交的明細提示均價易波動。
+
+來源的 22 小時連續。重播確認有交易對明確零成交與單一交易對未回報，並在暫存 SQLite 隔離一個真實時段，核對缺檔與恢復後的歷史值。此封存未滿 24 小時，長區間比較在本次重播如實顯示缺值。7 天視窗、跨遊戲及聯盟隔離仍由回歸測試覆蓋。[真實封存](https://github.com/t1542869-sys/poe-market/tree/a07f61a/market)
