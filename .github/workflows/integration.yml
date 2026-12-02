@@ -25,6 +25,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Start the actual client in a clean profile
+        run: python -m integration.startup_smoke
       - name: Verify double-click launcher arguments with a synthetic app
         shell: cmd
         run: |

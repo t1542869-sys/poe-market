@@ -455,10 +455,13 @@
       const recent = (data.watch_rows || []).filter(row => watch.has(marketKey(row)))
         .sort((a, b) => Math.abs(b.changes['4'] ?? 0) - Math.abs(a.changes['4'] ?? 0)).slice(0, 3);
       market.textContent = data.observed_at == null ? '此聯盟暫無可用行情' : time(data.observed_at) + ' ｜ ' + $('moduleCoin').value;
-      if (data.movers?.length) makeTable(market, ['道具', '4h 價變', '相對成交量'], data.movers.map(row => [
-        name(row.item_id), percent(row.changes['4']), row.relative_volume == null ? '未知' : fmt(row.relative_volume) + '×',
-      ]));
-      else if (data.observed_at != null) market.append(node('p', '此時段暫無可比較的直接成交價變'));
+      if (data.movers?.length) {
+        const movers = document.createElement('div');
+        makeTable(movers, ['道具', '4h 價變', '相對成交量'], data.movers.map(row => [
+          name(row.item_id), percent(row.changes['4']), row.relative_volume == null ? '未知' : fmt(row.relative_volume) + '×',
+        ]));
+        market.append(movers);
+      } else if (data.observed_at != null) market.append(node('p', '此時段暫無可比較的直接成交價變'));
       if (recent.length) {
         makeTable(watchRoot, ['道具', '4h 價變'], recent.map(row => [name(row.item_id), percent(row.changes['4'])]));
       } else {
@@ -477,13 +480,18 @@
       const data = await get('research', {summary: '1'});
       if (page !== 'overview' || revision !== state.read) return;
       root.textContent = data.events.length ? '報告 ' + time(data.as_of) : '此聯盟暫無供需研究事件';
-      if (data.events.length) makeTable(root, ['道具', '需求研究狀態'], data.events.map(row => [
-        name(row.item_id), row.research_state,
-      ]));
-      if (data.adoption.length) makeTable(root, ['流派／裝備樣本', '採用率', '24h 採用變化 (pp)'], data.adoption.map(row => [
-        reference(row.feature.id), percent(row.rate * 100), fmt(row.changes['24']?.pp),
-      ]));
-      else root.append(node('p', '此聯盟尚無已授權的採用率樣本'));
+      if (data.events.length) {
+        const events = document.createElement('div');
+        makeTable(events, ['道具', '需求研究狀態'], data.events.map(row => [name(row.item_id), row.research_state]));
+        root.append(events);
+      }
+      if (data.adoption.length) {
+        const adoption = document.createElement('div');
+        makeTable(adoption, ['流派／裝備樣本', '採用率', '24h 採用變化 (pp)'], data.adoption.map(row => [
+          reference(row.feature.id), percent(row.rate * 100), fmt(row.changes['24']?.pp),
+        ]));
+        root.append(adoption);
+      } else root.append(node('p', '此聯盟尚無已授權的採用率樣本'));
     } catch (error) {
       if (page === 'overview' && revision === state.read) root.textContent = error.message;
     }

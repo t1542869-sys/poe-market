@@ -12,5 +12,6 @@ PoE1、PoE2 市場研究及交易決策輔助工具。
 - 「系統設定」管理資料來源、更新、名稱覆蓋與本機儲存。填入 `t1542869-sys/poe-market` 可同步兩代公開行情。
 
 - 本機操作及名稱授權說明見 [local/README.txt](local/README.txt)
+- 資料授權、公開行情重播和驗收證據見 [市場驗收報告](docs/market-acceptance.md)
 - 排程、資料格式和錯誤處理見 [CLOUD_README.txt](CLOUD_README.txt)
 - 測試指令為 `python3 -m unittest test_collector` 和 `cd local && python3 -m unittest test_local`

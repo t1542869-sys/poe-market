@@ -164,8 +164,11 @@ def load(db, name, realm, league, query, repo=None, now=None):
         watched = set(watch)
         changes = [row for row in metrics if row['item_id'] in watched]
         if query.get('summary') == '1':
-            direct = [row for row in metrics if row['state'] == 'trades' and row['changes']['4'] is not None]
-            direct.sort(key=lambda row: (-abs(row['changes']['4']), row['item_id']))
+            def four_hour_change(row):
+                return row['changes'].get(4, row['changes'].get('4'))
+
+            direct = [row for row in metrics if row['state'] == 'trades' and four_hour_change(row) is not None]
+            direct.sort(key=lambda row: (-abs(four_hour_change(row)), row['item_id']))
             return dict(status=archive_state, observed_at=hour, movers=direct[:3], watch_rows=changes)
         try:
             names = item_catalog.names(realm, root)

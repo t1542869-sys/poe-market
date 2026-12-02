@@ -177,6 +177,17 @@ class IntegrationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dashboard.load(db,'radar','poe1','Other',{'guide':'build-cost'},now=now)
 
+    def test_overview_uses_local_four_hour_metric_keys(self):
+        boundary = NOW
+        quote = app.market_data.COINS['C']
+        for offset, amount in [(4,1), (0,3)]:
+            app.ingest('poe1',boundary-offset*3600,{'markets':[
+                {'league':'L','market_pair':['fixture',quote],'volume_traded':{'fixture':1,quote:amount}}
+            ]})
+        with app.db() as db:
+            result = dashboard.load(db,'market','poe1','L',{'summary':'1'},now=NOW+3600)
+            self.assertEqual(result['movers'][0]['changes'][4],200)
+
     def test_price_query_direct_market_and_as_of_isolation(self):
         now = NOW + 3600
         coin = app.market_data.COINS['C']
