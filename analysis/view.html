@@ -41,11 +41,9 @@ el('folder').onchange=async()=>{
   const manifest=await read('analysis/manifest.json');if(manifest.schema_version!==1)throw Error('版本不相容');
   el('status').textContent='分析時間 '+utc(manifest.as_of)+' ｜ AI API 停用';
   const indexes=el('indexes');indexes.replaceChildren();
-  for(const index of Object.values(manifest.indexes)){
-   const data=await read(index),heading=make('h2',data.realm+' ｜ '+data.health.status);indexes.append(heading);
-   for(const entry of data.events){const button=make('button',entry.league+' ／ '+entry.item_id.split('/').pop());
-    button.onclick=()=>detail(entry.path).catch(e=>el('status').textContent=e.message);indexes.append(button);}
-  }
+  const data=await read(manifest.indexes.poe1),heading=make('h2',data.realm+' ｜ '+data.health.status);indexes.append(heading);
+  for(const entry of data.events){const button=make('button',entry.league+' ／ '+entry.item_id.split('/').pop());
+   button.onclick=()=>detail(entry.path).catch(e=>el('status').textContent=e.message);indexes.append(button);}
  }catch(e){el('status').textContent=e.message}
 };
 </script></html>

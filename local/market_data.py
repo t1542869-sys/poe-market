@@ -9,6 +9,8 @@ else:
     from safe_http import open_https, read_limited
 
 REALMS = ('poe1', 'poe2')
+COINS = {'C': 'Metadata/Items/Currency/CurrencyRerollRare',
+         'D': 'Metadata/Items/Currency/CurrencyModValues'}
 HOUR = 3600
 BLOCKED_CODES = (401, 403, 429)
 API = 'https://web.poecdn.com/api/currency-exchange'

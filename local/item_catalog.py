@@ -8,14 +8,15 @@ from pathlib import Path
 import re
 import unicodedata
 from tempfile import NamedTemporaryFile
+from urllib.request import Request
 
 if __package__:
     from .market_data import MARKET_LIMIT, REALMS
-    from .safe_http import decompress_limited, read_limited
+    from .safe_http import decompress_limited, open_https, read_limited
     from .storage_paths import prepare_directory, private_root, secure_file
 else:
     from market_data import MARKET_LIMIT, REALMS
-    from safe_http import decompress_limited, read_limited
+    from safe_http import decompress_limited, open_https, read_limited
     from storage_paths import prepare_directory, private_root, secure_file
 
 ID = re.compile(r'Metadata/(?:Items|items)/[\w.-]+(?:/[\w.-]+)*')
@@ -41,6 +42,9 @@ SOURCES = {
                         '67c3db66b47c39e4148eaa365eec8a0050b6eee2a84032fd579d70f5395025aa'),
     },
 }
+# This source uses the complete English unique name as its key, independent of the base ID.
+POE1_UNIQUE_SOURCE = (f'{TRANSLATED_URL}/poe1/uniques/zh-Hant.json',
+                      '1068796154ebcb4bcd949bd62b1518507cb52578c0c59e7e8ee47ef1e797924d')
 # Individually verified names for two untranslated slots in the PoE1 source.
 # References: https://poedb.tw/tw/Originators_Exalted_Orb and https://poedb.tw/tw/Primordial_Exalted_Orb
 POE1_CORRECTIONS = {
@@ -160,13 +164,34 @@ def read_import(path, mtime, size, realm):
     return data
 
 
-def installed(realm, directory):
-    return read_private(directory / f'item-localizations-{realm}.json', read_import, realm)
+def import_path(realm, directory, managed):
+    label = 'defaults' if managed else 'localizations'
+    return directory / f'item-{label}-{realm}.json'
+
+
+def installed(realm, directory, *, managed=False):
+    try:
+        return read_private(import_path(realm, directory, managed), read_import, realm)
+    except (OSError, ValueError):
+        return {}
+
+
+def source_version(realm, directory):
+    versions = []
+    for path in (directory / 'item-names.json', import_path(realm, directory, True),
+                 import_path(realm, directory, False)):
+        try:
+            stat = path.stat() if not path.is_symlink() else None
+        except OSError:
+            stat = None
+        versions.append(f'{stat.st_mtime_ns}:{stat.st_size}' if stat else '-')
+    return '/'.join(versions)
 
 
 def names(realm, directory=None):
     entries = builtin(realm)
     if directory is not None:
+        entries.update(installed(realm, directory, managed=True).get('items', {}))
         try:
             entries.update(read_private(directory / 'item-names.json', read_catalog).get(realm, {}))
         except (OSError, ValueError):
@@ -179,7 +204,7 @@ def names(realm, directory=None):
 
 def status(realm, directory, observed):
     entries = names(realm, directory)
-    data = installed(realm, directory)
+    data = installed(realm, directory, managed=True) or installed(realm, directory)
     missing = sorted(ident for ident in observed if not bilingual(entries.get(ident)))
     return dict(observed=len(observed), bilingual=len(observed)-len(missing), unresolved=missing,
                 catalogue=sum(bool(bilingual(row)) for row in entries.values()),
@@ -200,7 +225,7 @@ def input_labels(text):
     return labels
 
 
-def install(realm, directory, english, traditional, observed):
+def install(realm, directory, english, traditional, observed, *, managed=False):
     if realm not in REALMS:
         raise ValueError('請選擇 PoE1 或 PoE2')
     directory = private_root(directory)
@@ -229,8 +254,13 @@ def install(realm, directory, english, traditional, observed):
                         ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     if len(output) > LIMIT:
         raise ValueError('合併名稱檔超出大小上限')
+    write_cache(import_path(realm, directory, managed), output)
+    return dict(saved=True, **status(realm, directory, observed))
+
+
+def write_cache(target, output):
+    directory = target.parent
     prepare_directory(directory)
-    target = directory / f'item-localizations-{realm}.json'
     secure_file(target)
     with NamedTemporaryFile(dir=directory, delete=False) as file:
         temporary = Path(file.name)
@@ -240,7 +270,89 @@ def install(realm, directory, english, traditional, observed):
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-    return dict(saved=True, **status(realm, directory, observed))
+
+
+def download_source(url):
+    request = Request(url, headers={'User-Agent': 'PoE-Analytics bilingual dictionary',
+                                    'Accept': 'application/json'})
+    with open_https(request, 'raw.githubusercontent.com', timeout=12) as stream:
+        return read_limited(stream, INPUT_LIMIT)
+
+
+def pinned_source(raw, pin):
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError('名稱來源的 SHA-256 與固定版本不符')
+    return raw.decode('utf-8')
+
+
+@lru_cache(maxsize=2)
+def english_source(realm):
+    url, pin = SOURCES[realm]['english']
+    return input_labels(pinned_source(download_source(url), pin))
+
+
+def unresolved_details(realm, directory, missing, *, online=True):
+    if not missing:
+        return []
+    entries = names(realm, directory)
+    english = None
+    if online:
+        try:
+            english = english_source(realm)
+        except (OSError, ValueError):
+            pass
+    result = []
+    for ident in missing:
+        en = entries.get(ident, {}).get('en') or (english or {}).get(ident)
+        if label(en) and LATIN.search(en) and not HAN.search(en):
+            reason = '有英文名稱，缺少可核對的繁中對照'
+        else:
+            en = None
+            reason = ('固定版本沒有此 ID 的可用英文名稱' if english is not None else
+                      '無法讀取固定版本英文來源')
+        result.append(dict(id=ident, en=en, reason=reason))
+    return result
+
+
+def unique_labels(raw, pin):
+    return {en: zh for en, zh in input_labels(pinned_source(raw, pin)).items()
+            if bilingual(dict(en=en, zh=zh))}
+
+
+@lru_cache(maxsize=2)
+def read_unique_labels(path, mtime, size):
+    with path.open('rb') as stream:
+        return unique_labels(read_limited(stream, INPUT_LIMIT), POE1_UNIQUE_SOURCE[1])
+
+
+def unique_names(realm, directory):
+    if realm != 'poe1':
+        return {}
+    try:
+        return read_private(directory / 'listing-uniques-poe1.json', read_unique_labels)
+    except (OSError, ValueError):
+        return {}
+
+
+def initialize_unique_names(directory, fetch=download_source):
+    if not unique_names('poe1', directory):
+        url, pin = POE1_UNIQUE_SOURCE
+        raw = fetch(url)
+        if not unique_labels(raw, pin):
+            raise ValueError('名稱來源缺少雙語傳奇裝備名稱')
+        write_cache(directory / 'listing-uniques-poe1.json', raw)
+
+
+def initialize(realm, directory, observed, fetch=download_source):
+    """Use the local catalogue when complete, otherwise install the pinned defaults."""
+    directory = private_root(directory)
+    current = status(realm, directory, observed)
+    if not current['unresolved']:
+        return current
+    texts = {}
+    for language, (url, expected_hash) in SOURCES[realm].items():
+        texts[language] = pinned_source(fetch(url), expected_hash)
+    return install(realm, directory, texts['english'], texts['traditional'], observed, managed=True)
 
 
 @lru_cache(maxsize=2)

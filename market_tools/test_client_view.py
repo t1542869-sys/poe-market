@@ -4,11 +4,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from local import app, profit
+from local import app
 from market_tools import client_view
 
 NOW = 1_800_000_000
-C, D = profit.COINS['C'], profit.COINS['D']
+C, D = app.market_data.COINS['C'], app.market_data.COINS['D']
 ITEM = 'Metadata/Items/Currency/CurrencyAddModToRare'
 
 
@@ -41,3 +41,14 @@ class MarketViewTests(unittest.TestCase):
                 current = next(row for row in report['metrics'] if row['item_id']==ITEM)
                 self.assertEqual((current['relative_volume'],current['observed_hours']),(3.2,2))
                 self.assertEqual(client_view.report(db,'poe1','Fixture','C')['metrics'][0]['quote_units'],13)
+
+    def test_exact_price_changes_across_all_four_windows(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(app, 'DB', Path(root)/'data.sqlite3'):
+            app.init()
+            for lag, price in [(0,16),(1,8),(4,4),(24,2),(168,1)]:
+                app.ingest('poe2', NOW-lag*3600, {'markets':[
+                    {'league':'Scoped','market_pair':[ITEM,C],'volume_traded':{ITEM:2,C:2*price}},
+                ]})
+            with closing(app.db()) as db:
+                result = client_view.report(db,'poe2','Scoped','C',NOW)['metrics'][0]
+            self.assertEqual(result['changes'], {1:100,4:300,24:700,168:1500})

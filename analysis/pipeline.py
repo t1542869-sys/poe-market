@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import time
 
-from analysis.engine import HOUR, REALMS, generate, write
+from analysis.engine import HOUR, RESEARCH_REALMS, generate, write
 from analysis.feedback import evaluate_daily, read_state, register, settle
 from analysis.knowledge import permitted
 from market_tools.hourly import read_hour
@@ -42,9 +42,9 @@ def cycle(market, out, now, commit, evidence=(), private=False, min_samples=30,
         write(out/'models'/f"{model['id']}.json",model,immutable=True)
     slot=now//(3*HOUR)
     if fresh and state.get('last_slot')!=slot:
-        generate(market,out,now,commit,evidence,models=state['active'],private=private)
+        generate(market,out,now,commit,evidence,models=state['active'],private=private,realms=RESEARCH_REALMS)
         summary={}
-        for realm in REALMS:
+        for realm in RESEARCH_REALMS:
             data=read_json(out/'latest'/realm/'index.json')
             alerts=[]
             for entry in data['events']:
@@ -83,12 +83,12 @@ def scheduled_cycle(market, out, now, commit, approved=None):
     manifest=read_json(market/'manifest.json')['realms']
     fresh=all(manifest[realm].get('latest_hour')==boundary-HOUR
               and manifest[realm]['next']==boundary
-              and read_hour(market,realm,boundary-HOUR) is not None for realm in REALMS)
+              and read_hour(market,realm,boundary-HOUR) is not None for realm in RESEARCH_REALMS)
     due=read_state(out/'feedback.json').get('last_slot')!=now//(3*HOUR)
     if not due:
         print('Research slot already published; checking due outcomes')
     elif not fresh:
-        print('Research deferred: latest complete hours are not available for both games')
+        print('Research deferred: the latest complete PoE1 hour is not available')
     evidence=load_approved(approved or out/'approved',now) if due and fresh else ()
     return cycle(market,out,now,commit,evidence,scheduled=True,fresh=fresh) is not None
 

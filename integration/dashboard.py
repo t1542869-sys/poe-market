@@ -1,17 +1,19 @@
 """Loopback client adapter for public reports and user-authorized local stores."""
 from contextlib import closing
 import json
+import math
 import os
 import re
 import time
 
 from adoption.catalog import database, ingest, reports
 from analysis.operations import alerts
+from integration import prices
 from integration.reader import LICENSED_REPO, decoder, local_fixture, remote, report
 from local import item_catalog
 from local.safe_http import read_limited
 from local.storage_paths import prepare_directory, private_root
-from market_tools.ninja_series import open_series, view
+from market_tools.ninja_series import compact, open_series, view
 from market_tools import client_view
 from radar.monitor import connect, guide, guides_as_of, snapshots
 
@@ -34,8 +36,10 @@ def fetcher():
 
 def cached_health(db, repo, realm, state, now):
     results = []
-    for label, path in [('交易所索引', f'market_index/{realm}/index.json'),
-                        ('公開供需研究', f'analysis/latest/{realm}/index.json')]:
+    reports = [('交易所索引', f'market_index/{realm}/index.json')]
+    if realm == 'poe1':
+        reports.append(('公開供需研究', 'analysis/latest/poe1/index.json'))
+    for label, path in reports:
         row = db.execute("""
             SELECT content,verified FROM public_market.report_objects WHERE repo=? AND path=?
         """, (repo, path)).fetchone()
@@ -48,11 +52,61 @@ def cached_health(db, repo, realm, state, now):
         if type(hour) is int and now - hour >= 5 * 3600:
             status = 'stale'
         results.append(dict(name=label, status=status, observed_at=hour, checked_at=row[1]))
-    for name, label in [('economy', '獨立估價'), ('radar', 'Build Radar'), ('adoption', '合法樣本')]:
-        worker = state.get(name, {})
-        results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
-                            checked_at=worker.get('checked_at')))
+    if realm == 'poe1':
+        for name, label in [('economy', '獨立估價'), ('radar', 'Build Radar'), ('adoption', '合法樣本')]:
+            worker = state.get(name, {})
+            results.append(dict(name=label + '（本機排程）', status=worker.get('status', 'not_configured'),
+                                checked_at=worker.get('checked_at')))
     return results
+
+
+def equipment_cost(path, guide, realm, league, now):
+    """Estimate the required equipment from explicit, exact same-league listing keys."""
+    required = {(compact([claim['id'], claim.get('variant')]), compact(claim.get('slot'))): claim
+                for claim in guide['claims'] if claim['role'] == 'required' and claim['kind'] in ('unique', 'rare')}
+    prices = {key: [] for (key, _), claim in required.items()
+              if claim['kind'] == 'unique' and type(claim.get('variant')) is dict}
+    has_local_listings = path.is_file()
+    if required and has_local_listings:
+        with closing(open_series(path)) as store:
+            for scope, stamp in store.execute(
+                    'SELECT scope,observed FROM ninja_scope WHERE observed<=?', (now,)):
+                if json.loads(scope)[:2] != [realm, league]:
+                    continue
+                for key in prices:
+                    latest = store.execute("""
+                        SELECT data FROM ninja_changes WHERE scope=? AND item_key=? AND observed<=?
+                        ORDER BY observed DESC LIMIT 1
+                    """, (scope, key, stamp)).fetchone()
+                    if latest is None or latest[0] is None:
+                        continue
+                    raw = json.loads(latest[0])
+                    price = raw.get('values', {}).get('chaosValue')
+                    if type(price) in (int, float) and math.isfinite(price) and price >= 0:
+                        prices[key].append((price, stamp, raw['name']))
+    translations = item_catalog.unique_names(realm, path.parent)
+    rows = []
+    for (key, _), claim in required.items():
+        matches = prices.get(key, [])
+        price, stamp, name = matches[0] if len(matches) == 1 else (None, None, None)
+        if price is not None:
+            state = 'priced'
+        elif not has_local_listings:
+            state = 'no_local_listings'
+        elif claim['kind'] == 'rare':
+            state = 'rare_profile_unavailable'
+        elif len(matches) > 1:
+            state = 'ambiguous'
+        elif claim.get('variant') is None:
+            state = 'unspecified_variant'
+        else:
+            state = 'no_exact_listing'
+        rows.append(dict(item=claim['id'], slot=claim.get('slot'), variant=claim.get('variant'),
+                         name=name, name_zh=translations.get(name),
+                         price=price, observed_at=stamp, state=state))
+    known = [row['price'] for row in rows if row['price'] is not None]
+    return dict(rows=rows, coverage=len(known), total=len(rows), subtotal=sum(known) if known else None,
+                source_type='listing_estimate', quote='C')
 
 
 def load(db, name, realm, league, query, repo=None, now=None):
@@ -62,6 +116,9 @@ def load(db, name, realm, league, query, repo=None, now=None):
     root=private_root()
     def public(path):
         return report(db,repo,path,fetcher(),now)
+
+    if name == 'price':
+        return prices.quote(db, root/'economy.sqlite3', realm, league, query, now)
 
     if name=='health':
         return dict(rows=cached_health(db,repo,realm,runtime_state(root),now))
@@ -108,17 +165,28 @@ def load(db, name, realm, league, query, repo=None, now=None):
         if (not isinstance(watch, list) or len(watch)>30
                 or any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in watch)):
             raise ValueError('自選資料格式不符')
+        metrics = [row for row in book['metrics'] if row['quote']==coin]
+        watched = set(watch)
+        changes = [row for row in metrics if row['item_id'] in watched]
+        if query.get('summary') == '1':
+            def four_hour_change(row):
+                return row['changes'].get(4, row['changes'].get('4'))
+
+            direct = [row for row in metrics if row['state'] == 'trades' and four_hour_change(row) is not None]
+            direct.sort(key=lambda row: (-abs(four_hour_change(row)), row['item_id']))
+            return dict(status=archive_state, observed_at=hour, movers=direct[:3], watch_rows=changes)
         try:
             names = item_catalog.names(realm, root)
         except (OSError, ValueError):
             names = item_catalog.builtin(realm)
-        metrics = [row for row in book['metrics'] if row['quote']==coin]
-        watched = set(watch)
-        changes = [row for row in metrics if row['item_id'] in watched]
         search = query.get('search','')[:100]
         category = query.get('category','')
+        trade_state = query.get('trade_state', '')
+        if trade_state not in ('', 'trades', 'converted', 'zero_trades'):
+            raise ValueError('未知的行情口徑')
         rows = [row for row in metrics if item_catalog.matches(names,row['item_id'],search)
                 and (not category or row['category']==category)
+                and (not trade_state or row['state'] == trade_state)
                 and (query.get('only_watch') != '1' or row['item_id'] in watched)]
         sort = query.get('sort','amount')
         metric = {'amount':'quote_units','volume':'units','price':'price','relative':'relative_volume'}.get(sort)
@@ -161,13 +229,17 @@ def load(db, name, realm, league, query, repo=None, now=None):
             return dict(status='not_configured',source_type='listing_estimate',rows=[],scopes=[])
         with closing(open_series(path)) as store:
             scopes=[json.loads(scope) for scope, in store.execute('SELECT scope FROM ninja_scope ORDER BY scope')
-                    if json.loads(scope)[0]==realm]
+                    if json.loads(scope)[:2]==[realm, league]]
             scope=next((s for s in scopes if s[1:]==[query.get('league_id'),query.get('category')]),None)
             if scope is None and scopes:
                 scope=scopes[0]
             if scope is None:
                 return dict(status='not_configured',rows=[],scopes=[])
             response=view(store,*scope,item_key=query.get('item_key'))
+            if 'item_key' not in query and scope[2].startswith('Unique'):
+                translations = item_catalog.unique_names(realm, root)
+                for row in response['rows']:
+                    row['name_zh'] = translations.get(row['name'])
             return dict(response,scopes=scopes)
     if name=='adoption':
         path=root/'adoption.sqlite3'
@@ -181,9 +253,22 @@ def load(db, name, realm, league, query, repo=None, now=None):
         if not path.is_file():
             return dict(status='not_configured',videos=[],guides=[])
         with closing(connect(path)) as store:
+            guides = guides_as_of(store,realm,league,now,public_only=False)
+            if query.get('guide'):
+                guide = next((row for row in guides if row['id'] == query['guide']), None)
+                if guide is None:
+                    raise ValueError('攻略未取得或遊戲／聯盟不符')
+                result = equipment_cost(root/'economy.sqlite3', guide, realm, league, now)
+                materials = sorted({claim['id'] for claim in guide['claims']
+                                    if claim['kind'] == 'material' and item_catalog.valid_id(claim['id'])})
+                result['materials'] = [
+                    prices.quote(db, root/'economy.sqlite3', realm, league, {'item': item}, now)
+                    for item in materials[:30]
+                ]
+                result['material_count'] = len(materials)
+                return result
             return dict(status=state.get('radar',{}).get('status','not_configured'),
-                        videos=snapshots(store,now,realm),
-                        guides=guides_as_of(store,realm,league,now,public_only=False))
+                        videos=snapshots(store,now,realm), guides=guides)
     if name=='research':
         branch=root/'analysis'
         local=branch/'latest'/realm/'index.json'
@@ -215,6 +300,14 @@ def load(db, name, realm, league, query, repo=None, now=None):
                 return dict(outcomes=outcomes)
             return dict(status=status,event=event,verified_at=verified)
         index,status,verified=public(f'analysis/latest/{realm}/index.json')
+        if query.get('summary') == '1':
+            evidence = root/'adoption.sqlite3'
+            adoption = []
+            if evidence.is_file():
+                with closing(database(evidence)) as store:
+                    adoption = reports(store, realm, league, limit=3, as_of=now)
+            events = [row for row in (index or {}).get('events', []) if row['league'] == league]
+            return dict(status=status, as_of=(index or {}).get('as_of'), events=events[:3], adoption=adoption)
         health,_,_=public('analysis/health.json')
         return dict(status=status,index=index,health=health,verified_at=verified,
                     notices=state.get('notices',[]))

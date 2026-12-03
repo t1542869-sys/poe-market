@@ -11,3 +11,8 @@
   .app-layout { grid-template-columns: 5.2rem minmax(0, 1fr); gap: 8px; }
   #navigation a { padding: 6px 2px; }
 }
+
+.nav-group { display: grid; gap: 2px; }
+.nav-group + .nav-group { margin-top: 12px; }
+.nav-group strong { padding: 4px 8px; color: #a8b8b9; }
+#msg:empty { display: none; }

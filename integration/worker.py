@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from adoption.catalog import database, ingest, reports
-from analysis.engine import REALMS, write
+from analysis.engine import RESEARCH_REALMS, write
 from analysis.operations import alerts
 from analysis.pipeline import cycle, read_json
 from integration.dashboard import private_root, runtime_state
@@ -129,10 +129,11 @@ def run(root, market, source_commit, now, youtube_key=None):
             out=root/'analysis'
             result=cycle(market,out,now,source_commit,evidence(root,config,now),private=True)
             current=[]
-            for realm in REALMS:
+            for realm in RESEARCH_REALMS:
                 data=read_json(out/'latest'/realm/'index.json')
                 current.extend(row['path'] for row in data['events'])
-            prior=state.get('current_research_paths',[])
+            prefixes=tuple(f'analysis/events/{realm}/' for realm in RESEARCH_REALMS)
+            prior=[path for path in state.get('current_research_paths', []) if path.startswith(prefixes)]
             records=[read_json(out/path.removeprefix('analysis/')) for path in dict.fromkeys(prior+current)]
             markers={key:stamp for key,stamp in state.get('markers',{}).items() if now-stamp<7*86400}
             state['notices']=alerts(records,config.get('alerts',{}),markers,now)

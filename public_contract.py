@@ -194,14 +194,16 @@ FEEDBACK = versioned(
 )
 REPORTS = {
     'manifest.json': versioned(model_version=text, as_of=timestamp, ai_enabled=literal(False),
-                               indexes={r: literal(f'analysis/latest/{r}/index.json') for r in ('poe1', 'poe2')},
+                               indexes={'poe1': literal('analysis/latest/poe1/index.json'),
+                                        'poe2?': literal('analysis/latest/poe2/index.json')},
                                **{'signals_path?': literal('analysis/signals.json'),
                                   'health_path?': literal('analysis/health.json')}),
     'health.json': versioned(checked_at=timestamp, pending=count, mature_labels=count,
                              active_models=[dict(scope=scope_key, path=model_path, status=MODEL_STATUS)]),
     'signals.json': versioned(generated_at=timestamp, delivery=literal('local_opt_in'),
-                              signals=per_realm([dict(event_id=event_id, path=event_path,
-                                  hits={key + '?': number for key in THRESHOLDS}, thresholds=THRESHOLDS)])),
+                              signals={realm: [dict(event_id=event_id, path=event_path,
+                                  hits={key + '?': number for key in THRESHOLDS}, thresholds=THRESHOLDS)]
+                                  for realm in ('poe1', 'poe2?')}),
     'feedback.json': FEEDBACK,
     'latest': ANALYSIS_INDEX,
     'events': EVENT,
