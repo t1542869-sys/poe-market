@@ -245,7 +245,8 @@
         (marketStates[row.state] || row.state) +
           (row.source_type==='exchange_trade_converted'?'；量為 '+(row.quote==='C'?'D':'C')+' 交易對':''),
       ]));
-    rows.append(node('p','價變以各指定前一時段同一路徑比較；成交量變化以 24 小時前同一時段比較；相對量以之前 24 小時可比成交量的中位數為基準。掛單估價可在「流派裝備分析」的「裝備與掛牌估價」查看。'));
+    const listingNote = state.realm === 'poe1' ? '掛單估價可在「流派裝備分析」的「裝備與掛牌估價」查看。' : '';
+    rows.append(node('p','價變以各指定前一時段同一路徑比較；成交量變化以 24 小時前同一時段比較；相對量以之前 24 小時可比成交量的中位數為基準。' + listingNote));
     $('modulePaging').hidden=!data.total||data.total<=50;
     $('modulePrev').disabled=state.offset===0;
     $('moduleNext').disabled=state.offset+50>=data.total;
