@@ -3,33 +3,33 @@
   "realms": {
     "poe1": {
       "first": 1796086800,
-      "next": 1796544000,
-      "checked_at": 1796547488,
+      "next": 1796547600,
+      "checked_at": 1796551117,
       "status": "ok",
-      "latest_hour": 1796540400,
+      "latest_hour": 1796544000,
       "last_hour_status": "trades",
-      "last_success_at": 1796547488
+      "last_success_at": 1796551117
     },
     "poe2": {
       "first": 1796086800,
-      "next": 1796544000,
-      "checked_at": 1796547488,
+      "next": 1796547600,
+      "checked_at": 1796551117,
       "status": "ok",
-      "latest_hour": 1796540400,
+      "latest_hour": 1796544000,
       "last_hour_status": "trades",
-      "last_success_at": 1796547488
+      "last_success_at": 1796551117
     }
   },
   "last_execution": {
     "event": "schedule",
-    "run_id": "47630572446",
-    "checked_at": 1796547488,
-    "latest_due_slot_at": 1796544720
+    "run_id": "47635915954",
+    "checked_at": 1796551117,
+    "latest_due_slot_at": 1796548320
   },
   "last_scheduled_execution": {
     "event": "schedule",
-    "run_id": "47630572446",
-    "checked_at": 1796547488,
-    "latest_due_slot_at": 1796544720
+    "run_id": "47635915954",
+    "checked_at": 1796551117,
+    "latest_due_slot_at": 1796548320
   }
 }
